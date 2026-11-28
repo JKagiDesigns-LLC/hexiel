@@ -65,3 +65,17 @@ def test_no_nudge_for_a_stale_todo_file_or_when_off(tmp_path, monkeypatch):
     s2.cwd = str(tmp_path)
     s2.run_turn("x")
     assert s2.messages[-1]["content"] == "ok"
+
+
+def test_a_request_for_a_go_ahead_is_not_answered_for_the_user(tmp_path, monkeypatch):
+    """Seen live (hexiel on a spendera job): "Say the word and I'll run it" was followed by the keep-going note, so
+    the model's question was answered by a message the user never wrote."""
+    s, events = make(tmp_path, monkeypatch, [
+        todo_call("create", title="job", steps=["fix", "push"]),
+        say("The fix is committed. Next is the push to main on a public repo, so I need your explicit go-ahead. "
+            "Say the word and I'll run it."),
+        say("never reached")])
+    s.run_turn("fix it and push")
+    assert "go-ahead" in s.messages[-1]["content"]                       # the question is the last message
+    assert not any("carrying on" in str(e) for e in events)
+    assert not any(m.get("role") == "user" and "todo list still has" in str(m.get("content")) for m in s.messages)

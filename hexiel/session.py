@@ -473,6 +473,19 @@ _INTENT_RE = re.compile(r"^\s*(?:(?:ok(?:ay)?|now|so|next|alright)[,.:]?\s+)?(?:
                         r"emitting|running|calling|issuing|checking|proceeding)\b", re.I)
 
 
+_NEEDS_USER_RE = re.compile(
+    r"say the word|your (?:go-?ahead|word|call|approval|ok(?:ay)?|decision|permission|confirmation)\b|"
+    r"(?:need|needs|awaiting|waiting for|wait for|pending) (?:your|an? explicit|the user)|"
+    r"without (?:you|your)\b|before i (?:run|push|delete|deploy|proceed)|which (?:one )?(?:would you|do you)|"
+    r"you (?:choose|decide|pick)|tell me (?:which|whether|how|what)", re.I)
+
+
+def _needs_user(text: str) -> bool:
+    """The reply asks for a go-ahead or a decision only the user can give. A keep-going nudge here would answer the
+    question on the user's behalf (it is sent as a user message), so the turn ends and the question reaches them."""
+    return bool(_NEEDS_USER_RE.search(text or ""))
+
+
 def _announces_action(text: str) -> bool:
     """A short reply that ends on 'Let me check.' / 'Emitting.' — intent stated, tool call never made
     (some models drop the call when the reply is cut right after the announcement)."""
@@ -1143,7 +1156,7 @@ class Session:
                     if self.has_pending():        # the user spoke while this reply was being written: answer them too
                         continue
                     steps = self._open_todo_steps(turn)
-                    if steps and not self.review_hold:   # a multi-step job must not stall after one step to wait for a "go ahead"
+                    if steps and not self.review_hold and not _needs_user(assistant.get("content") or ""):   # a multi-step job must not stall after one step to wait for a "go ahead"
                         turn["idle"] = turn.get("idle", 0) + 1
                         if turn["idle"] <= KEEP_GOING_MAX_IDLE:
                             self.on_event("note", "…open todo steps remain — carrying on "

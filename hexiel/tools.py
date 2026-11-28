@@ -463,12 +463,13 @@ def _release_pipes(argv, proc: subprocess.Popen) -> subprocess.CompletedProcess:
 
 
 def run_cancellable(argv, *, cwd=None, timeout=None, stop=None, input=None, on_timeout=None,
-                    on_start=None) -> subprocess.CompletedProcess:
+                    on_start=None, env=None, paused=None) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output, text) that notices `stop` (a threading.Event) within ~0.25 s and kills
     the whole process group instead of blocking until the command finishes. Raises ToolCancelled on stop and
     subprocess.TimeoutExpired on timeout (both after killing the command) — unless `on_timeout` is given,
-    which is called with the LIVE process instead (the caller then owns it, e.g. parking a background task)."""
-    proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if input is not None else None,
+    which is called with the LIVE process instead (the caller then owns it, e.g. parking a background task).
+    `paused()` returns seconds the command spent waiting on the person (a password prompt): not counted."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else None,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace",       # binary output must not raise out of the tool
                             start_new_session=(os.name != "nt"))
@@ -494,7 +495,7 @@ def run_cancellable(argv, *, cwd=None, timeout=None, stop=None, input=None, on_t
             _kill_tree(proc)
             out, err = proc.communicate()
             raise ToolCancelled(out or "", err or "")
-        if deadline and time.time() > deadline:
+        if deadline and time.time() > deadline + (paused() if paused else 0):
             if on_timeout is not None:
                 return on_timeout(proc)          # the command keeps running: the caller parked it
             _kill_tree(proc)
@@ -534,10 +535,18 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
     if framework:
         return _run_test_suite(argv, cmd, framework, timeout, ctx, shell_label)
     parked = {}
+    from . import askpass as askpass_mod
+    ask = getattr(ctx.session, "ask_secret", None)
+    gate = (askpass_mod.Askpass(ask, ctx.session.__dict__.setdefault("_askpass_cache", {}), ctx.stop_event)
+            if callable(ask) and askpass_mod.available() else None)
     try:
+        if gate is not None:
+            ctx.session.__dict__["_running_command"] = cmd          # shown above the password prompt
+            gate.__enter__()              # sudo / ssh / git passwords: a masked prompt in hexiel's UI
         proc = run_cancellable(argv, cwd=ctx.cwd, timeout=timeout, stop=ctx.stop_event,
                                on_timeout=lambda p: _park_on_timeout(p, f"{shell_label}: {cmd}", parked),
-                               on_start=lambda p: testrun.watch(p, cmd, ctx.cwd))
+                               on_start=lambda p: testrun.watch(p, cmd, ctx.cwd),
+                               **({"env": gate.env(), "paused": lambda: gate.waited} if gate else {}))
     except ToolCancelled as exc:
         return _cancelled_result(exc)
     except subprocess.TimeoutExpired:
@@ -546,6 +555,10 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
         return text_result(f"error: {shell_label} not installed", True)
     except PermissionError:
         return text_result(f"error: {shell_label} is not executable", True)
+    finally:
+        if gate is not None:              # a parked command that asks later gets "no password" and fails
+            gate.__exit__(None, None, None)
+    asked = gate.note() if gate is not None else ""
     if parked:
         task = parked["task"]
         preview = task.text()
@@ -567,7 +580,7 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
         summary += f"\n⚠ sandbox: {sandbox_note}"
     if proc.returncode != 0:
         summary += f"\n(exit code {proc.returncode})"
-    return text_result(summary, is_error=proc.returncode != 0)
+    return text_result(summary + asked, is_error=proc.returncode != 0)
 
 
 TEST_TIMEOUT = 2 * 3600          # a test suite is not a stuck command: waited for this long unless the model says otherwise

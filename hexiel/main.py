@@ -199,6 +199,18 @@ def terminal_approval(tool_name: str, args: dict) -> str:
             return {"y": "yes", "a": "always", "n": "no"}[answer]
 
 
+def terminal_secret(prompt: str) -> str | None:
+    """askpass.py in the plain terminal: a masked getpass when a person is at the keyboard, else no
+    answer (the command fails at once instead of hanging a script or CI job)."""
+    import getpass
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return None
+    try:
+        return getpass.getpass(f"\nhexiel: a command needs a password (the AI never sees it) — {prompt} ") or None
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
 def headless_loop(session: Session, prompts: list[str]) -> bool:
     """Run the prompts; True when every turn finished without a provider error."""
     thinking = {"chars": 0}
@@ -243,6 +255,7 @@ def headless_loop(session: Session, prompts: list[str]) -> bool:
                              f"{stats.get('after', 0) // 1000}k tokens]\n")
     session.on_event = on_event
     session.on_approve = terminal_approval
+    session.ask_secret = terminal_secret
     for text in prompts:
         if text:
             sys.stderr.write(f"❯ {text}\n")
@@ -294,6 +307,7 @@ def _repl_completer(session):
 def repl_loop(session: Session) -> None:
     session.on_event = repl_event
     session.on_approve = terminal_approval
+    session.ask_secret = terminal_secret
     print("hexiel REPL — empty line to exit, /clear resets context, /compact forces compaction")
     try:                                       # best-effort Tab completion (slash cmds + paths)
         import readline

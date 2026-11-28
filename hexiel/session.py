@@ -631,6 +631,9 @@ class Session:
             return "yes"
         self._default_approve = self_default
         self._on_approve = on_approve or self_default
+        # (prompt) -> str | None: a masked password prompt in the UI for sudo/ssh/git (askpass.py). None = no UI
+        # can ask, and the command fails fast instead of hanging. The answer never enters the chat.
+        self.ask_secret = None
         self.web_base = ""                       # the local web UI's address, once one is serving this session
         self.busy_probe = None                   # set by a web view: is a turn running (for its Stop button)
         self.remote_notify = None                # set while Hexiel Remote is on: (kind, text) -> push to the phone

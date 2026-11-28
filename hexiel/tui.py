@@ -131,6 +131,7 @@ class TurnThread(threading.Thread):
         post = app._post
         session.on_event = lambda event, *p, **kw: post(app.handle_event, event, *p, **kw)
         session.on_approve = app.ask_approval
+        session.ask_secret = getattr(app, "ask_secret", None)
         try:
             session.run_turn(self.prompt)
         except Exception as exc:  # noqa: BLE001 - surface the crash in the UI, in plain words
@@ -192,6 +193,50 @@ class ApproveScreen(ModalScreen):
 
     def action_always(self) -> None:
         self._finish("always")
+
+
+class SecretScreen(ModalScreen):
+    """A command needs a password (sudo / ssh / git — askpass.py): masked input, sent only to that command."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    SecretScreen { align: center middle; }
+    #secret-box { width: 72; height: auto; padding: 1 2; border: round #c8b6ff; background: $surface; }
+    #secret-box Input { margin: 1 0 0 0; }
+    #secret-box Horizontal { height: auto; margin-top: 1; }
+    #secret-box Button { margin-right: 1; }
+    """
+
+    def __init__(self, prompt: str, command: str = "") -> None:
+        super().__init__()
+        self._prompt = prompt
+        self._command = command
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="secret-box"):
+            yield Label("[b]A command needs a password[/b]")
+            if self._command:
+                yield Static(self._command[:300], markup=False)
+            yield Static(self._prompt, markup=False)
+            yield Label("[dim]Sent only to this command; the AI never sees it. Esc cancels.[/dim]")
+            yield Input(placeholder="password", password=True, id="secret-input")
+            with Horizontal():
+                yield Button("Continue", id="secret-go", variant="primary")
+                yield Button("Cancel", id="secret-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#secret-input").focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.dismiss(event.input.value or None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.dismiss(self.query_one("#secret-input").value or None if event.button.id == "secret-go" else None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class RemoteLoginScreen(ModalScreen):
@@ -3323,6 +3368,35 @@ class HexielTUI(App):
             if self.session._stop.is_set():
                 self._dismiss_approval()
                 return "no"
+        return holder["result"]
+
+    def ask_secret(self, prompt: str) -> str | None:
+        """askpass.py: a running command asks for a password. Blocks the tool thread; Stop gives up."""
+        holder = {"event": threading.Event(), "result": None}
+        command = ""
+        try:
+            command = str(self.session.__dict__.get("_running_command") or "")
+        except Exception:  # noqa: BLE001 - the command line is a courtesy
+            pass
+
+        def show() -> None:
+            self.activity.phase("approval")
+            self.notify_user("hexiel needs a password", prompt)
+            self.push_screen(SecretScreen(prompt, command), callback=_collect)
+
+        def _collect(value) -> None:
+            self.activity.phase("waiting")
+            holder["result"] = value or None
+            holder["event"].set()
+
+        self._post(show)
+        while not holder["event"].wait(0.5):
+            if self.session._stop.is_set():
+                def close() -> None:
+                    if isinstance(self.screen, SecretScreen):
+                        self.screen.dismiss(None)
+                self._post(close)
+                return None
         return holder["result"]
 
     def action_cancel(self) -> None:

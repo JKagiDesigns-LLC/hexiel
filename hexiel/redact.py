@@ -96,14 +96,46 @@ def _pw_sub(match: re.Match) -> str:
     d = match.groupdict()
     val = d.get("dq") or d.get("sq") or d.get("raw") or d.get("att") or d.get("pass") or ""
     whole = match.group(0)
+    if _is_reference(val):
+        return whole                             # --secret id=x,src=/path, --token "$(cat f)"
     close = '"' if d.get("dq") is not None else "'" if d.get("sq") is not None else ""
     return whole[: len(whole) - len(val) - len(close)] + REDACTED + close
+
+
+# A value that only REFERS to a secret is code, not a credential: masking it lets a model copy
+# `<redacted>` back into the file it is editing (ticket c7dbef196c04). These stay readable:
+# $VAR / ${VAR} / $(cmd), auth-scheme words before a variable ("Bearer $token"), calls and
+# subscripts (os.environ['X'], get_token(u)), attribute paths (settings.api_key,
+# process.env.AUTH_TOKEN), YAML tags (!vault) and key=value specs (--secret id=x,src=/path).
+_AUTH_SCHEMES = {"bearer", "basic", "digest", "token", "negotiate", "ntlm", "hmac"}
+_ATTR_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\.?")
+_SPEC = re.compile(r"[a-z][a-z_-]*=")
+
+
+def _is_reference(value: str) -> bool:
+    v = value.strip()
+    if not v or v[0] in "$!&*%@{[(`":
+        return True
+    if v.lower() in _AUTH_SCHEMES:
+        return True
+    if any(c in v for c in "([{") or "${" in v or "$(" in v:
+        return True
+    return bool(_ATTR_PATH.fullmatch(v) or _SPEC.match(v))
+
+
+def _in_parameter_expansion(match: re.Match) -> bool:
+    """${NAME:?msg} / ${NAME:-default}: the 'value' after ':' is a shell operator, not a secret."""
+    return match.string[max(0, match.start() - 2):match.start()] == "${"
 
 
 def _name_sub(match: re.Match) -> str:
     if not _names_a_secret(match.group(0).split(match.group("delim"))[0]):
         return match.group(0)                    # an ordinary value: leave it alone
+    if _in_parameter_expansion(match):
+        return match.group(0)
     end = match.group("dq") or match.group("sq") or match.group("raw")
+    if _is_reference(end):
+        return match.group(0)
     whole, value = match.group(0), end
     close = '"' if match.group("dq") is not None else "'" if match.group("sq") is not None else ""
     keep = whole[: (len(whole) - len(value) - len(close))] or whole[:0]
@@ -121,3 +153,47 @@ def scrub(text: str) -> str:
     for pw in (_PW_LONG_FLAG, _PW_SHORT_FLAG, _PW_OPENSSL_K, _PW_SHORT_ATTACHED, _PW_CURL):
         text = pw.sub(_pw_sub, text)
     return _NAME_VALUE.sub(_name_sub, text)
+
+
+# ---------------------------------------------------------------- write guard
+# The model reads masked text; if it copies a placeholder back into a file the real value is lost
+# and the file is corrupt (ticket c7dbef196c04). Writes carrying MORE placeholders than the target
+# already holds are refused before anything runs. <token>/<key> are left out: docs use them.
+PLACEHOLDERS = (REDACTED, "<private key removed>", "<jwt>")
+_GUARDED_ARGS = {"write": "content", "edit": "new_string", "bash": "command", "powershell": "command",
+                 "python": "code", "make_tool": "code"}
+
+GUARD_MESSAGE = (
+    "Refused: this call contains '{ph}', the placeholder hexiel shows in place of a credential. "
+    "It is not the real text, and writing it would corrupt the file. The real value is still on "
+    "disk. Edit around it: choose an old_string that stops before the masked part, or change only "
+    "the lines next to it. To find placeholders that were already written by mistake, search for "
+    "the text 'redacted>' (without the leading '<'). Don't try to recover or guess the secret; "
+    "if the line itself must change, ask the user to edit it.")
+
+
+def placeholder_refusal(tool_name: str, args: dict, existing_text=None) -> str | None:
+    """A refusal message when a writing tool call would put a redaction placeholder on disk.
+    existing_text() returns the target file's current text (write/edit) or None."""
+    key = _GUARDED_ARGS.get(tool_name)
+    if key is None or not isinstance(args, dict):
+        return None
+    new = args.get(key)
+    if not isinstance(new, str):
+        return None
+    for ph in PLACEHOLDERS:
+        n = new.count(ph)
+        if not n:
+            continue
+        if tool_name == "edit":
+            allowed = str(args.get("old_string") or "").count(ph)   # old_string must match the file
+        elif tool_name == "write":
+            try:
+                allowed = (existing_text() or "").count(ph) if existing_text else 0
+            except OSError:
+                allowed = 0
+        else:
+            allowed = 0
+        if n > allowed:
+            return GUARD_MESSAGE.format(ph=ph)
+    return None

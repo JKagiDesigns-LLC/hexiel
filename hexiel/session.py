@@ -1673,6 +1673,16 @@ class Session:
             entry["images"] = images
         return entry
 
+    def _file_text(self, path) -> str | None:
+        """Current text of a file the model names, for the redaction write guard."""
+        if not isinstance(path, str) or not path:
+            return None
+        from .tools import _resolve_path
+        target = _resolve_path(path, self.tool_ctx)
+        if not target.is_file():
+            return None
+        return target.read_text(encoding="utf-8", errors="replace")
+
     def _screen(self, call: dict) -> tuple:
         """The checks before any work on one call: (tool, rule, needs_ask, guarded, refusal).
         A refusal is (text, is_error): the call is answered without running anything."""
@@ -1688,6 +1698,12 @@ class Session:
             return None, None, False, False, (
                 f"error: {tool.name} needs {' and '.join(repr(k) for k in missing)} — "
                 f"call {tool.name} again with {'it' if len(missing) == 1 else 'them'} filled in", True)
+        if getattr(self.settings, "redact_secrets", "full") != "off":
+            from . import redact as redact_mod
+            refusal = redact_mod.placeholder_refusal(tool.name, args, lambda: self._file_text(args.get("path")))
+            if refusal:
+                self.on_event("note", "⚠ refused a write containing a <redacted> placeholder (it would corrupt the file)")
+                return None, None, False, False, (refusal, True)
         rule = permissions.decide(self.rules, tool.name, args, self.cwd)
         if rule == "deny":
             return None, None, False, False, (

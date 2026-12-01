@@ -1565,8 +1565,69 @@ def _container(args: dict, ctx: ToolContext) -> ToolResult:
         return text_result(f"error: {exc}", True)
 
 
+COMPOSE_ACTIONS = ("up", "down", "ps", "logs", "build", "pull", "restart", "stop", "start", "exec", "config")
+_SLOW_CONTAINER = {"build", "pull"}                # image builds/pulls: minutes, not the 120 s default
+
+
+def _pick_runtime(args: dict, ctx: ToolContext):
+    """The runtime the call asked for (`runtime`='docker'|'podman'), else the preferred one."""
+    preferred = ctx.chain.container
+    want = str(args.get("runtime") or "").strip().lower()
+    if not want:
+        return preferred, None
+    for rt in [preferred, *getattr(ctx.chain, "other_containers", [])]:
+        if rt is not None and os.path.basename(rt.binary) == want:
+            return rt, None
+    if want not in ("docker", "podman"):
+        return None, f"error: runtime must be docker or podman, not {want!r}"
+    from .tooling import detect_runtime
+    rt = detect_runtime(want)
+    if rt is None:
+        return None, f"error: {want} is not installed on this machine"
+    ctx.chain.other_containers = [*getattr(ctx.chain, "other_containers", []), rt]
+    return rt, None
+
+
+def _names(value) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        return value.replace(",", " ").split()
+    return [str(v) for v in value]
+
+
+def _compose_cmd(args: dict, ctx: ToolContext, runtime) -> list[str] | str:
+    """`<compose> [-f file]... [-p project] <sub> [flags] [services]` — global flags go BEFORE the subcommand."""
+    if not runtime.compose_command:
+        return (f"error: no compose for {runtime.binary} on this machine (tried `{runtime.binary} compose`"
+                f" and the standalone compose binary)")
+    sub = args.get("compose_action", "up")
+    if sub not in COMPOSE_ACTIONS:
+        return "error: compose_action must be " + "|".join(COMPOSE_ACTIONS)
+    cmd = list(runtime.compose_command)
+    for f in _names(args.get("path")):
+        cmd += ["-f", str(_resolve_path(f, ctx))]
+    if args.get("project"):
+        cmd += ["-p", str(args["project"])]
+    services = _names(args.get("services"))
+    cmd.append(sub)
+    if sub == "up":
+        cmd.append("-d")
+        if args.get("build"):
+            cmd.append("--build")
+    elif sub == "logs":
+        cmd += ["--no-color", "--tail", str(args.get("tail") or 100)]
+    elif sub == "exec":
+        if len(services) != 1 or not args.get("cmd"):
+            return "error: compose exec needs exactly one service in `services` and a `cmd`"
+        return cmd + ["-T", services[0], *_cmd_list(args["cmd"])]
+    return cmd + services
+
+
 def _container_run(args: dict, ctx: ToolContext) -> ToolResult:
-    runtime = ctx.chain.container
+    runtime, err = _pick_runtime(args, ctx)
+    if err:
+        return text_result(err, True)
     if not runtime:
         return text_result("error: no container runtime detected (neither docker nor podman)", True)
     action = args.get("action", "list")
@@ -1602,33 +1663,36 @@ def _container_run(args: dict, ctx: ToolContext) -> ToolResult:
         if not args.get("path"):
             return text_result("error: build needs `path` (the dockerfile's build context)", True)
         cmd = [bin_, "build", "-t", args.get("tag", "hexiel-build"), args["path"]]
+    elif action == "pull":
+        if not args.get("image"):
+            return text_result("error: pull needs `image`", True)
+        cmd = [bin_, "pull", args["image"]]
     elif action == "compose":
-        if not runtime.compose_command:
-            return text_result(f"error: {bin_} compose is not available on this machine", True)
-        sub = args.get("compose_action", "up")
-        tails = {"up": ["up", "-d"], "down": ["down"], "logs": ["logs", "--tail", "100"],
-                 "build": ["build"], "ps": ["ps"]}
-        if sub not in tails:
-            return text_result("error: compose_action must be up|down|logs|build|ps", True)
-        cmd = list(runtime.compose_command) + tails[sub]
-        if sub == "up" and args.get("path"):
-            cmd += ["-f", str(_resolve_path(args["path"], ctx))]
-    elif action in ("stop", "rm"):
+        got = _compose_cmd(args, ctx, runtime)
+        if isinstance(got, str):
+            return text_result(got, True)
+        cmd = got
+    elif action in ("stop", "start", "restart", "rm", "inspect"):
         if not args.get("container"):
             return text_result(f"error: {action} needs `container`", True)
         cmd = [bin_, action, args["container"]]
     else:
         return text_result(
-            "error: action must be list|run|exec|logs|build|compose|stop|rm|images", True)
+            "error: action must be list|images|run|exec|logs|build|pull|compose|start|stop|restart|rm|inspect", True)
 
+    slow = action in _SLOW_CONTAINER or (action == "compose" and args.get("compose_action", "up") in ("up", "build", "pull"))
     try:
-        proc = run_cancellable(cmd, cwd=ctx.cwd, timeout=tool_timeout(args.get("timeout"), 120, SHELL_TIMEOUT_CAP), stop=ctx.stop_event,
+        proc = run_cancellable(cmd, cwd=ctx.cwd, timeout=tool_timeout(args.get("timeout"), 900 if slow else 120,
+                                                                      SHELL_TIMEOUT_CAP),
+                               stop=ctx.stop_event,
                                input=args.get("stdin") if action == "exec" and args.get("stdin") is not None
                                else None)
     except ToolCancelled as exc:
         return _cancelled_result(exc)
     except subprocess.TimeoutExpired:
         return text_result(f"error: container command timed out: {shlex.join(cmd)}", True)
+    except FileNotFoundError:
+        return text_result(f"error: {cmd[0]} is not installed", True)
     out = proc.stdout + ("\n" + proc.stderr if proc.stderr.strip() else "")
     summary = head_tail(out.strip()) or "(no output)"
     if proc.returncode != 0:
@@ -1980,15 +2044,21 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
         ToolDef("lsp_install", "Install a missing language server for the lsp tool. The user sees the exact command and must "
                 "approve it. Only when lsp reported it missing AND the user wants that language",
                 obj(server={"type": "string"}), always_ok=True, run=_lsp_install),
-        ToolDef("container", "Drive the detected container runtime (docker or podman) natively. "
-                "actions: list, run (image, name, ports[], volumes[], cmd), exec (container, cmd, stdin?), "
+        ToolDef("container", "Docker, Docker Compose and Podman, natively — prefer it over bash for container work. "
+                "runtime: 'docker' or 'podman' (default: the detected one; both work when both are installed). "
+                "actions: list, images, run (image, name, ports[], volumes[], cmd), exec (container, cmd, stdin?), "
+                "logs (container, tail), build (path, tag), pull (image), start|stop|restart|rm|inspect (container), "
+                "compose (compose_action: up|down|ps|logs|build|pull|restart|stop|start|exec|config; "
+                "path = compose file(s), project, services[], build=true for up --build; exec needs one service + cmd). "
+                "Compose uses `<runtime> compose`, falling back to docker-compose / podman-compose. "
                 "cmd is run directly, NOT through a shell: no pipes, heredocs or redirects — use "
-                "cmd='sh -c \"...\"' for a shell, and `stdin` to send text (e.g. a patch) to the command; for pipelines between containers use the bash tool. "
-                "logs (container, tail), build (path, tag), compose (compose_action: up|down|logs|build|ps, path), "
-                "stop, rm, images.",
-                obj(action={"type": "string"}, image={"type": "string"}, name={"type": "string"},
+                "cmd='sh -c \"...\"' for a shell, and `stdin` to send text (e.g. a patch) to the command; "
+                "for pipelines between containers use the bash tool.",
+                obj(action={"type": "string"}, runtime={"type": "string", "enum": ["docker", "podman"]},
+                    image={"type": "string"}, name={"type": "string"},
                     container={"type": "string"}, cmd={"type": "string"}, stdin={"type": "string"},
-                    path={"type": "string"}, tag={"type": "string"},
+                    path={"type": "string"}, tag={"type": "string"}, project={"type": "string"},
+                    services={"type": "array", "items": {"type": "string"}}, build={"type": "boolean"},
                     ports={"type": "array", "items": {"type": "string"}},
                     volumes={"type": "array", "items": {"type": "string"}},
                     tail={"type": "integer"},

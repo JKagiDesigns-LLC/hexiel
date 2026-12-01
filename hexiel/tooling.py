@@ -82,7 +82,8 @@ class ContainerRuntime:
 class Toolchain:
     tools: list[Tool] = field(default_factory=list)
     test_runners: list[TestRunner] = field(default_factory=list)
-    container: ContainerRuntime | None = None
+    container: ContainerRuntime | None = None              # the preferred runtime
+    other_containers: list = field(default_factory=list)  # further runtimes on PATH (podman beside docker)
 
 
 def _version(cmd: list[str], path: str) -> str:
@@ -98,29 +99,48 @@ def _which(name: str) -> str | None:
     return shutil.which(name)
 
 
-def _detect_container() -> ContainerRuntime | None:
-    for binary in ("docker", "podman"):   # docker first unless absent; user can flip HEXIEL_CONTAINER
-        if forced := os.environ.get("HEXIEL_CONTAINER"):
-            if binary != forced:
-                continue
-        if _which(binary):
-            runtime = ContainerRuntime(binary=binary)
-            try:
-                proc = subprocess.run([binary, "--version"], capture_output=True,
-                                      text=True, timeout=8)
-                runtime.version = proc.stdout.strip()[:60]
-                compose = subprocess.run([binary, "compose", "version"], capture_output=True,
-                                         text=True, timeout=10)
-                if compose.returncode == 0:
-                    runtime.compose_command = [binary, "compose"]
-            except (subprocess.SubprocessError, FileNotFoundError, OSError):
-                pass
-            return runtime
+def detect_runtime(binary: str) -> ContainerRuntime | None:
+    """One container runtime (docker or podman) and how to run compose with it: the `<binary> compose`
+    plugin first, then the standalone `docker-compose` / `podman-compose`."""
+    path = _which(binary)
+    if not path:
+        return None
+    runtime = ContainerRuntime(binary=binary)
+    try:
+        proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=8)
+        runtime.version = proc.stdout.strip()[:60]
+    except (subprocess.SubprocessError, FileNotFoundError, OSError):
+        pass
+    name = os.path.basename(binary)
+    candidates = [[binary, "compose"]]
+    standalone = {"docker": "docker-compose", "podman": "podman-compose"}.get(name)
+    if standalone and _which(standalone):
+        candidates.append([standalone])
+    for cand in candidates:
+        try:
+            if subprocess.run([*cand, "version"], capture_output=True, text=True, timeout=10).returncode == 0:
+                runtime.compose_command = cand
+                break
+        except (subprocess.SubprocessError, FileNotFoundError, OSError):
+            continue
+    return runtime
+
+
+def _detect_containers() -> list[ContainerRuntime]:
+    """Every runtime on PATH, the preferred one first: docker, unless HEXIEL_CONTAINER names another."""
+    order = ["docker", "podman"]
     if forced := os.environ.get("HEXIEL_CONTAINER"):
-        # maybe only the forced one exists; try once more without docker-first ordering
-        if _which(forced):
-            return ContainerRuntime(binary=forced)
-    return None
+        order = [forced] + [b for b in order if b != forced]
+    found = []
+    for binary in order:
+        if (runtime := detect_runtime(binary)) is not None:
+            found.append(runtime)
+    return found
+
+
+def _detect_container() -> ContainerRuntime | None:
+    found = _detect_containers()
+    return found[0] if found else None
 
 
 def _venv_bin(cwd: str, name: str) -> str | None:
@@ -198,7 +218,9 @@ def detect_toolchain(cwd: str) -> Toolchain:
         chain.tools.append(Tool(name=name, category=category, version=version, path=path))
     chain.tools.sort(key=lambda t: (t.category, t.name))
     chain.test_runners = _detect_test_runners(cwd)
-    chain.container = _detect_container()
+    _found = _detect_containers()
+    chain.container = _found[0] if _found else None
+    chain.other_containers = _found[1:]
     return chain
 
 
@@ -227,6 +249,9 @@ def toolchain_section(chain: Toolchain, cwd: str) -> str:
         c = chain.container
         compose = f" with compose (`{' '.join(c.compose_command)}`)" if c.compose_command else ""
         lines.append(f"- **container runtime**: `{c.binary}` {c.version}{compose}")
+        for o in chain.other_containers:
+            ocompose = f" with compose (`{' '.join(o.compose_command)}`)" if o.compose_command else ""
+            lines.append(f"- also installed: `{o.binary}` {o.version}{ocompose} (container tool: runtime='{o.binary}')")
         lines.append("Prefer the `container` tool, which drives this runtime natively.")
     else:
         lines.append("- container runtime: none detected (neither docker nor podman on PATH)")

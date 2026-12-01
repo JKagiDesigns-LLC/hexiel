@@ -1800,6 +1800,10 @@ class Session:
                 result = ToolResult(text=f"internal error in {tool.name}: {exc!r} "
                                          f"(recorded to {path}); work around it or retry",
                                     is_error=True)
+        # a tool (built-in or custom) may return a bare string or None instead of a ToolResult —
+        # never let that crash the turn; wrap it so the rest of the pipeline (hooks, digest, history) works
+        if not isinstance(result, ToolResult):
+            result = ToolResult(text="" if result is None else str(result))
         for out in hooks_mod.run(self.hooks, "PostToolUse", self.cwd, self.id, tool=tool.name,
                                  tool_input=call["arguments"], tool_response=result.text,
                                  parent_session_id=self.parent_id):

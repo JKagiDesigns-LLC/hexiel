@@ -1857,7 +1857,13 @@ class HexielTUI(App):
         self._refresh_status()
         self._inbox_notice()
         if not os.environ.get("HEXIEL_NO_UPDATE_CHECK"):
-            threading.Thread(target=self._check_update, daemon=True).start()
+            from . import updater
+            if updater.auto_enabled(self.session.settings) and os.name != "nt":
+                self._auto_net_at = 0.0
+                self._auto_idle_since: float | None = None
+                self.set_interval(updater.STALE_EVERY, self._auto_update_tick)
+            else:
+                threading.Thread(target=self._check_update, daemon=True).start()
         self._auto_remote()
 
     def _apply_sidebar_visibility(self) -> None:
@@ -2341,6 +2347,40 @@ class HexielTUI(App):
             self._post(
                 self.add_note, f"[b]⬆ hexiel {info['latest']} is available[/b] "
                 f"(you have {info['current']}) — type /update to install it and restart")
+
+    def _auto_update_tick(self) -> None:
+        """auto_update: install a new release in the background, then restart into it (resuming this chat) once
+        the window has been idle for a minute — no turn running, no dialog open, nothing typed in the prompt."""
+        from . import updater
+        now = time.time()
+        if now - self._auto_net_at > updater.AUTO_EVERY:
+            self._auto_net_at = now
+
+            def install() -> None:
+                try:
+                    note = updater.auto_install()
+                except Exception:  # noqa: BLE001 - updating is a convenience
+                    note = ""
+                if note:
+                    self._post(self.add_note, note)
+            threading.Thread(target=install, daemon=True, name="hexiel-auto-update").start()
+        version = updater.stale()
+        try:
+            typed = bool(self.query_one("#prompt", PromptInput).value.strip())
+        except Exception:  # noqa: BLE001
+            typed = True
+        busy = bool(self._thread and self._thread.is_alive()) or self.session.compacting
+        if not version or busy or typed or len(self.screen_stack) > 1:
+            self._auto_idle_since = None
+            return
+        if self._auto_idle_since is None:             # idle now: restart on the next tick if it stays that way
+            self._auto_idle_since = now
+            self.add_note(f"⬆ hexiel {version} is installed — restarting into it in a minute while idle "
+                          "(this chat resumes; set auto_update = \"off\" in config.toml to stop this)")
+            return
+        self.add_note(f"restarting into hexiel {version}…")
+        self.session.save()
+        self.exit(result="restart")
 
     def cmd_update(self, arg: str) -> None:
         from . import updater

@@ -1353,7 +1353,21 @@ async def _serve_and_wait(host: str, port: int, session: Session) -> None:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(None, lambda: remote_control.start(
             session, local_base=session.web_base, say=lambda m: state_.broadcast({"t": "note", "text": m})))
+    from . import updater
+    state_ = runner.app["state"]
+
+    def say(m: str) -> None:
+      print(f"  {m}")
+      state_.broadcast({"t": "note", "text": m})
+
+    def idle() -> bool:
+      if state_.is_busy():
+        return False
+      session.save()                # the restarted server loads this chat again; the page reconnects
+      return True
     try:
-      await asyncio.Event().wait()  # serve until interrupted
+      await asyncio.gather(asyncio.Event().wait(),          # serve until interrupted
+                           updater.watch_async(idle, say=say, settings=session.settings,
+                                               relaunch=updater.restart))
     finally:
       await runner.cleanup()

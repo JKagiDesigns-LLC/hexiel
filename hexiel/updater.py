@@ -170,3 +170,88 @@ def restart(extra_args: list[str] | None = None) -> None:
     the latest session of this project (-c). Never returns."""
     args = [a for a in sys.argv[1:] if a not in ("-c", "--continue")]
     os.execv(sys.executable, [sys.executable, "-m", "hexiel", *args, "-c", *(extra_args or [])])
+
+
+# ---------------------------------------------------------------- automatic updates
+# A running hexiel keeps the code it started with: after a release (or a `git pull` / commit in a dev checkout) the
+# TUI, the web UI and the background service kept running old code for days until someone restarted them. With
+# auto_update on (the default) each of them installs a newer release when one appears and restarts into it — only
+# while idle (no turn running, nothing typed), resuming the same chat.
+AUTO_EVERY = 15 * 60          # how often an idle process asks the network (the answer is cached CHECK_EVERY anyway)
+STALE_EVERY = 60              # how often it compares the code on disk with what it runs (a file read)
+RETRY_FAILED_AFTER = 6 * 3600 # a failed install (local changes, offline pip) isn't retried every 15 minutes
+
+
+def auto_enabled(settings=None) -> bool:
+    if os.environ.get("HEXIEL_NO_AUTO_UPDATE") or os.environ.get("HEXIEL_NO_UPDATE_CHECK"):
+        return False
+    return str(getattr(settings, "auto_update", "on")).lower() not in ("off", "false", "no", "0")
+
+
+def stale() -> str | None:
+    """The version on disk when it is newer than the one this process runs (an update or a pull landed)."""
+    disk = _installed_version()
+    new, cur = parse_version(disk), parse_version(__version__)
+    return disk if new and cur and new > cur else None
+
+
+def auto_install() -> str:
+    """Install a newer release if one is out. One process at a time (several windows and the background service all
+    run this), and a failure waits RETRY_FAILED_AFTER before the next try. Returns a line for the log, or ""."""
+    import fcntl
+    state_file = home_data_dir() / "auto-update.json"
+    try:
+        state = json.loads(state_file.read_text())
+    except (OSError, ValueError):
+        state = {}
+    info = check()
+    if not info["available"] or stale():
+        return ""
+    if time.time() - state.get("failed_at", 0) < RETRY_FAILED_AFTER and state.get("failed_for") == info["latest"]:
+        return ""
+    lock_path = home_data_dir() / "update.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return ""                                 # another hexiel is installing it right now
+        ok, log = apply_update()
+    try:
+        state_file.write_text(json.dumps({} if ok else {"failed_at": time.time(), "failed_for": info["latest"],
+                                                         "why": log[-500:]}))
+    except OSError:
+        pass
+    return (f"installed hexiel {info['latest']} automatically" if ok
+            else f"automatic update to {info['latest']} failed (retrying in 6 h; /update to see why)")
+
+
+async def watch_async(is_idle, say=print, settings=None, relaunch=None) -> None:
+    """For the long-running servers (web UI, background service): install updates and restart into them when idle.
+    `is_idle()` says no turn or job is running. Never returns unless auto-update is off."""
+    import asyncio
+    if not auto_enabled(settings) or os.name == "nt":
+        return
+    loop = asyncio.get_running_loop()
+    last_net = 0.0
+    while True:
+        await asyncio.sleep(STALE_EVERY)
+        try:
+            if time.time() - last_net > AUTO_EVERY:
+                last_net = time.time()
+                note = await loop.run_in_executor(None, auto_install)
+                if note:
+                    say(note)
+            version = stale()
+            if version and is_idle():
+                say(f"restarting into hexiel {version}")
+                (relaunch or restart_process)()
+        except Exception:  # noqa: BLE001 - updating is a convenience, never a reason to stop serving
+            continue
+
+
+def restart_process() -> None:
+    """Re-exec this exact command line (a server, the background service) on the code now on disk."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable, "-m", "hexiel", *sys.argv[1:]])

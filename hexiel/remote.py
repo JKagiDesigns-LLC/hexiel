@@ -369,6 +369,8 @@ class Tunnel:
                "access": "full" if f.get("access") == "full" else "readonly",
                "model": str(f.get("model") or "")}
         loop = asyncio.get_running_loop()
+        global RUNNING_JOBS
+        RUNNING_JOBS += 1                        # the auto-updater never restarts the service under a job
 
         def progress(text: str) -> None:        # called from the job's thread; the page shows it live
             sent = asyncio.run_coroutine_threadsafe(ws.send_json({"t": "run_progress", "id": f["id"], "text": text}), loop)
@@ -377,11 +379,14 @@ class Tunnel:
             ok, answer = await asyncio.wait_for(loop.run_in_executor(None, lambda: jobs.run_job(job, progress)), RUN_TIMEOUT)
         except Exception as exc:  # noqa: BLE001 - report failure to the relay instead of hanging
             ok, answer = False, f"run failed: {type(exc).__name__}: {exc}"
+        finally:
+            RUNNING_JOBS -= 1
         jobs.deliver(job, ok, answer)
         await ws.send_json({"t": "run_result", "id": f["id"], "ok": ok, "answer": answer[:20000]})
 
 
 _lock_handle = None
+RUNNING_JOBS = 0          # automations running in this process right now
 
 
 def acquire_single_instance() -> bool:
@@ -693,8 +698,18 @@ async def serve_runner() -> None:
         helper = Tunnel(cfg, session.web_base, workdir, session, kind="assistant", ui="assistant")
         helper.sid = assistant_sid(cfg.get("device_id", ""))
         tunnels.append(helper)
+    from . import updater
+    assistant = tunnels[-1].session if runner is not None else None
+
+    def idle() -> bool:
+        if RUNNING_JOBS or (assistant is not None and chat_busy(assistant)):
+            return False
+        if assistant is not None:
+            assistant.save()
+        return True
     try:
-        await asyncio.gather(*(t.run_forever() for t in tunnels))
+        await asyncio.gather(*(t.run_forever() for t in tunnels),
+                             updater.watch_async(idle, say=lambda m: print(f"  remote: {m}", file=sys.stderr)))
     finally:
         if runner is not None:
             await runner.cleanup()

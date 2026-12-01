@@ -243,7 +243,7 @@ every prompt.
 ### Knowledge library — your docs, your versions (RAG)
 
 Models guess at the version of Java, Angular or Tomcat you actually run. Give hexiel the
-documentation once and it looks things up instead. Free, local, in the open-source core.
+documentation once and it looks things up instead. Free, local, in the free core.
 
 ```bash
 hexiel knowledge find "Apache Tomcat 10.1 documentation"   # free web search for the official docs
@@ -409,7 +409,7 @@ does not match; plugins and MCP servers run code, so the install says so — rev
 
 Drive the hexiel on your own machine from any browser or phone, and run cloud-triggered automations
 (schedules and webhooks) on it. $8/month after a 14-day trial — see <https://remote.hexiel.tech>. The agent itself
-stays free; this client is open source and the subscription is enforced by the relay.
+stays free; this client's source is public and the subscription is enforced by the relay.
 
 ```bash
 hexiel remote login          # email + password -> revocable device token (stored 0600); offers to keep the machine connected

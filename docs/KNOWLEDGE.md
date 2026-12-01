@@ -4,7 +4,7 @@ hexiel can keep a standing library of reference documentation — the exact vers
 Java, Angular, Tomcat, Docker, nginx… that you work with — and answer from it with
 citations instead of from the model's (possibly out-of-date) memory.
 
-It is **free, open source and entirely local**. Nothing is uploaded anywhere: the docs, the
+It is **free, source-available and entirely local**. Nothing is uploaded anywhere: the docs, the
 index and the search all live on your machine. (This is separate from *Hexiel Remote*, the
 paid relay for controlling hexiel from a browser or phone.)
 

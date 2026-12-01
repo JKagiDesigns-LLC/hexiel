@@ -138,6 +138,25 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 _TASK_KEEP_CHARS = 200_000        # a task's buffer caps here; the tasks tool caps harder per call
 MAX_TASKS = 12
+_TIMEOUT_PROP = {"type": "number", "description": "SECONDS, not milliseconds (e.g. 600 = 10 minutes)"}
+SHELL_TIMEOUT_CAP = 3600         # a foreground command is parked (not killed) past this, so capping loses nothing
+
+
+def tool_timeout(value, default: float, cap: float) -> float:
+    """A model-supplied `timeout` in seconds. Models trained on other harnesses send milliseconds
+    (`600000` meaning 10 minutes) — read literally that is ~7 days, and a command that never exits
+    (a server, a JVM with live scheduler threads) blocked the turn for 23 h before the user noticed.
+    Values over a day, or round thousands from 10 000 up, are milliseconds; the result is clamped
+    to `cap`, and a missing, bad or non-positive value gives `default`."""
+    try:
+        secs = float(value)
+    except (TypeError, ValueError):
+        return default
+    if secs != secs or secs <= 0:                    # NaN or non-positive
+        return default
+    if secs > 86_400 or (secs >= 10_000 and secs % 1000 == 0):
+        secs /= 1000
+    return min(max(secs, 1.0), cap)
 
 
 # ---------------------------------------------------------------- background tasks
@@ -521,7 +540,8 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
     from . import sandbox as sandbox_mod
     argv, sandbox_note = sandbox_mod.wrap(ctx.cwd, argv)
     framework = testrun.detect(cmd, ctx.test_commands) or testrun.known_test(ctx.cwd, cmd)
-    timeout = float(args.get("timeout") or (TEST_TIMEOUT if framework else 120))
+    timeout = (tool_timeout(args.get("timeout"), TEST_TIMEOUT, TEST_TIMEOUT) if framework
+               else tool_timeout(args.get("timeout"), 120, SHELL_TIMEOUT_CAP))
     if bool(args.get("run_in_background")):
         task = _new_task(argv, f"{shell_label}: {cmd}", ctx.cwd, track=framework, cmd=cmd, wake=True)
         if framework:
@@ -871,7 +891,7 @@ def _diagnostics(args: dict, ctx: ToolContext) -> ToolResult:
         else _resolve_path(os.path.expanduser(raw), ctx)
     if not target.exists():
         return text_result(f"error: no such file or directory: {raw}", True)
-    diags = diags_mod.check(target, ctx.cwd, float(args.get("timeout") or diags_mod.POST_EDIT_TIMEOUT))
+    diags = diags_mod.check(target, ctx.cwd, tool_timeout(args.get("timeout"), diags_mod.POST_EDIT_TIMEOUT, 900))
     body = diags_mod.format_diag(diags, ctx.cwd)
     if diags:
         return text_result(f"{len(diags)} diagnostic(s): {len([d for d in diags if d.severity == 'error'])} error(s)\n{body}")
@@ -1521,7 +1541,7 @@ def _test(args: dict, ctx: ToolContext) -> ToolResult:
         labels = ", ".join(r.label for r in ctx.chain.test_runners)
         return text_result(f"error: unknown runner '{label}' (detected: {labels})", True)
     try:
-        proc = run_cancellable(runner.command, cwd=ctx.cwd, timeout=float(args.get("timeout") or 900),
+        proc = run_cancellable(runner.command, cwd=ctx.cwd, timeout=tool_timeout(args.get("timeout"), 900, TEST_TIMEOUT),
                                stop=ctx.stop_event)
     except ToolCancelled as exc:
         return _cancelled_result(exc)
@@ -1602,7 +1622,7 @@ def _container_run(args: dict, ctx: ToolContext) -> ToolResult:
             "error: action must be list|run|exec|logs|build|compose|stop|rm|images", True)
 
     try:
-        proc = run_cancellable(cmd, cwd=ctx.cwd, timeout=float(args.get("timeout") or 120), stop=ctx.stop_event,
+        proc = run_cancellable(cmd, cwd=ctx.cwd, timeout=tool_timeout(args.get("timeout"), 120, SHELL_TIMEOUT_CAP), stop=ctx.stop_event,
                                input=args.get("stdin") if action == "exec" and args.get("stdin") is not None
                                else None)
     except ToolCancelled as exc:
@@ -1800,7 +1820,7 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                 "for the run without a short timeout, and run_in_background=true wakes you with the result — "
                 "never poll or sleep-loop a test run. "
                 "On Windows this falls back to PowerShell when bash is absent.",
-                obj(command={"type": "string"}, timeout={"type": "number"},
+                obj(command={"type": "string"}, timeout=_TIMEOUT_PROP,
                     run_in_background={"type": "boolean"}),
                 run=_run_bash),
         ToolDef("python", "Run a Python 3 script in the project directory (project venv if "
@@ -1808,7 +1828,7 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                 "calls: read several files, search, parse logs/JSON/XML, count, diff, "
                 "transform, compute — then print only the lines you actually need.",
                 obj(code={"type": "string", "description": "complete Python script"},
-                    timeout={"type": "number"}),
+                    timeout=_TIMEOUT_PROP),
                 run=_run_python),
         ToolDef("make_tool", "Extend your own toolset: write a new Python tool into "
                 ".hexiel/tools/<name>.py and call it from your very next request. Use this when a "
@@ -1827,7 +1847,7 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
         ToolDef("powershell", "Run a PowerShell command (pwsh) in the project directory — "
                 "Windows-native paths, registry, services, WMI, etc. Use instead of "
                 "bash for Windows-specific operations.",
-                obj(command={"type": "string"}, timeout={"type": "number"},
+                obj(command={"type": "string"}, timeout=_TIMEOUT_PROP,
                     run_in_background={"type": "boolean"}),
                 run=_run_powershell),
         ToolDef("tasks", "This window's background shell tasks: list them, read a task's output, "
@@ -1931,14 +1951,14 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                 readonly=True, run=_web_search),
         ToolDef("test", "Run this project's natively-detected test runner (pytest, vitest/jest, "
                 "go test, cargo test, make test). Pass `runner` only to pick among several.",
-                obj(runner={"type": "string"}, timeout={"type": "number"}),
+                obj(runner={"type": "string"}, timeout=_TIMEOUT_PROP),
                 run=_test),
         ToolDef("diagnostics", "Type/lint diagnostics for ONE file (best) — pyright for Python, "
                 "tsc for TypeScript/JavaScript (needs a tsconfig.json), go vet, cargo check for Rust. "
                 "A read-only accuracy check: run it after your own edits before saying done, when a "
                 "report looks stale, or before committing. Empty result = clean. Nothing here just "
                 "runs python compile checks; no network.",
-                obj(path={"type": "string"}, timeout={"type": "number"}),
+                obj(path={"type": "string"}, timeout=_TIMEOUT_PROP),
                 readonly=True, run=_diagnostics),
         ToolDef("lsp", "Exact code intelligence from the installed language server: action definition | references | hover "
                 "for `symbol` in `path` (add `line` if the name repeats), diagnostics for a file, or symbols "
@@ -1972,7 +1992,7 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                     ports={"type": "array", "items": {"type": "string"}},
                     volumes={"type": "array", "items": {"type": "string"}},
                     tail={"type": "integer"},
-                    compose_action={"type": "string"}, timeout={"type": "number"}),
+                    compose_action={"type": "string"}, timeout=_TIMEOUT_PROP),
                 run=_container),
         ToolDef("skill", "Load an installed skill's instructions into context so its methodology "
                 "replaces the default approach for the current task.",

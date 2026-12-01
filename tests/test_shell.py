@@ -94,3 +94,29 @@ def test_windows_with_bash_uses_bash(tmp_path, monkeypatch):
                         or T.text_result("BASH-OK"))
     _run_bash({"command": "echo hi"}, ctx(tmp_path))
     assert called.get("argv", [])[0] == "/bin/bash"
+
+# ---- timeouts given in milliseconds (a 600000 "timeout" blocked a turn for 23 h on 2026-11-29)
+
+from hexiel.tools import SHELL_TIMEOUT_CAP, tool_timeout  # noqa: E402
+
+
+@pytest.mark.parametrize("given, want", [
+    (None, 120), ("", 120), (0, 120), (-5, 120), ("abc", 120), (float("nan"), 120),
+    (30, 30), (600, 600), (1800, 1800), (7200, SHELL_TIMEOUT_CAP), (10_800, SHELL_TIMEOUT_CAP),
+    (120_000, 120), (600_000, 600), (30_000, 30), (10_000, 10), (90_000_000, SHELL_TIMEOUT_CAP),
+])
+def test_tool_timeout_reads_milliseconds_and_caps(given, want):
+    assert tool_timeout(given, 120, SHELL_TIMEOUT_CAP) == want
+
+
+def test_huge_timeout_still_parks_a_command_that_never_exits(tmp_path, monkeypatch):
+    import time
+    from hexiel import tools
+    monkeypatch.setattr(tools, "SHELL_TIMEOUT_CAP", 2)   # 600000 -> 600 s -> capped (2 s here, 1 h for real)
+    started = time.time()
+    r = _run_shell({"command": "sleep 60", "timeout": 600_000}, ctx(tmp_path),
+                   ["/bin/bash", "-lc", "sleep 60"], "/bin/bash")
+    assert time.time() - started < 15
+    assert "parked as background task" in r.text
+    task = next(t for t in tools._TASKS.values() if t.label.endswith("sleep 60") and not t.done)
+    tools._kill_tree(task.proc)

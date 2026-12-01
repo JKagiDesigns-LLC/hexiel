@@ -5,9 +5,14 @@
 <h1 align="center">hexiel</h1>
 
 <p align="center">
-  <b>An open-source AI coding agent for your terminal and browser — a guardian angel for your codebase.</b><br>
-  Runs on local models (Ollama, even on a mini-PC iGPU) or any big cloud model.<br>
-  A free, self-hostable alternative to Claude Code and opencode.
+  <b>A coding agent that runs on your own hardware — and that you can drive from your phone.</b><br>
+  Local models through Ollama (tuned for a mini-PC with no graphics card) or any cloud model.<br>
+  Python does the searching, mapping and test-running, so the model reads less and you pay less.
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/hexiel/"><img src="https://img.shields.io/pypi/v/hexiel" alt="PyPI version"></a>
+  <a href="https://github.com/JKagiDesigns-LLC/hexiel"><img src="https://img.shields.io/github/stars/JKagiDesigns-LLC/hexiel?style=social" alt="GitHub stars"></a>
 </p>
 
 <p align="center"><b>🌐 Website:</b> <a href="https://hexiel.tech">hexiel.tech</a> · designed by <a href="https://www.jkagidesigns.com">JKagiDesigns LLC</a></p>
@@ -17,9 +22,27 @@
   <img src="https://gitlab.com/jkagidesigns1/public/applications/hexiel/-/raw/main/docs/screenshots/tui.png" alt="hexiel fixing a bug in the terminal UI" width="49%">
 </p>
 
+```bash
+curl -fsSL https://hexiel.tech/install.sh | sh        # macOS, Linux   (Windows: irm https://hexiel.tech/install.ps1 | iex)
+cd ~/code/your-project && hexiel
+```
+
+The installer finds the API keys and local Ollama models you already have, asks before using each one, and
+picks a model that answers. [More install options ↓](#quickstart)
+
 ## Why hexiel
 
-- **Built for modest hardware.** Everything that doesn't need a model (searching,
+- **Your hardware, your models.** Tuned on a mini-PC's integrated graphics with Ollama.
+  Nothing has to leave your machine: code, docs, even image descriptions can stay local.
+- **Drive it from your phone.** Start a job at your desk, then watch it, answer its questions and approve
+  its commands with [Hexiel Remote](#hexiel-remote-optional-paid) in your phone's browser. Optional, and the
+  only paid part ($8/month after a 14-day trial); the agent itself is free.
+- **Spends fewer tokens.** Old file bodies aren't re-sent once they're on disk (half the carried tokens across
+  45 real sessions), search results are summarised per file (about 8× smaller), and a command's output can be
+  waited on for one line instead of polled turn after turn.
+- **Doesn't get stuck.** Commands that hang are parked as background tasks, password prompts give up after
+  10 minutes, and it updates itself when idle.
+- **Python does the looking.** Everything that doesn't need a model (searching,
   mapping the project, waiting on tests, distilling web pages, batching work in a
   `python` script) runs locally in Python. The prompt is kept lean: on an Intel iGPU
   mini-PC running `qwen3.6:35b-a3b-coding`, each request's prompt processing

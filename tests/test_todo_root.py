@@ -26,3 +26,15 @@ def test_create_on_existing_file_appends_section(tmp_path):
     todo_mod.action_create({"title": "New work", "steps": ["x"]}, str(tmp_path))
     text = f.read_text()
     assert text.startswith("# mine\n- [ ] old\n") and "## New work" in text and "- [ ] x" in text
+
+
+def test_list_shows_open_steps_and_counts_done_ones(tmp_path):
+    from hexiel import todo
+    todo.action_create({"title": "t", "steps": [f"step {i}" for i in range(6)]}, str(tmp_path))
+    for i in range(4):
+        todo.action_update({"step": f"step {i}", "state": "x"}, str(tmp_path))
+    out = todo.action_list({}, str(tmp_path))
+    assert "step 4" in out and "step 0" not in out and "4/6 done" in out
+    assert "step 0" in todo.action_list({"all": True}, str(tmp_path))
+    miss = todo.action_update({"step": "nope"}, str(tmp_path))
+    assert "step 5" in miss and "step 1" not in miss and "4 done not shown" in miss

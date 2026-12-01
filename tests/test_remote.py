@@ -232,3 +232,46 @@ def test_the_machine_reports_its_model_profiles_without_any_key(tmp_path, monkey
     by_name = {p["name"]: p for p in info["profiles"]}
     assert by_name["cloud"]["needs_key"] is False and by_name["other"]["needs_key"] is True and by_name["local"]["key_env"] == ""
     assert "sk-secret-value" not in json.dumps(info)
+
+
+def test_a_local_socket_that_cannot_open_tells_the_browser_to_reconnect(tmp_path):
+    """Otherwise the browser's socket looks open and everything typed into it is silently dropped."""
+    import aiohttp
+
+    class Sent:
+        def __init__(self):
+            self.frames = []
+
+        async def send_json(self, f):
+            self.frames.append(f)
+
+    async def go():
+        tunnel = remote.Tunnel({"relay": "http://127.0.0.1:9", "device_token": "t", "name": "x"},
+                               "http://127.0.0.1:9", str(tmp_path), None)   # nothing listens on port 9
+        ws = Sent()
+        async with aiohttp.ClientSession() as http:
+            await tunnel._ws_open(ws, http, {"sid": "s1"})
+        return ws.frames
+    assert asyncio.run(go()) == [{"t": "ws_close", "sid": "s1"}]
+
+
+def test_a_relay_that_closes_at_once_is_not_hammered(tmp_path, monkeypatch):
+    delays = []
+
+    async def go():
+        tunnel = remote.Tunnel({"relay": "http://127.0.0.1:9", "device_token": "t", "name": "x"},
+                               "http://127.0.0.1:9", str(tmp_path), None)
+
+        async def closes_at_once(aiohttp):
+            if len(delays) >= 4:
+                tunnel.stop.set()
+
+        async def fake_wait_for(aw, delay):
+            delays.append(delay)
+            aw.close()
+            raise asyncio.TimeoutError
+        monkeypatch.setattr(tunnel, "_connect_once", closes_at_once)
+        monkeypatch.setattr(remote.asyncio, "wait_for", fake_wait_for)
+        await tunnel.run_forever()
+    asyncio.run(go())
+    assert delays[:4] == [1, 2, 4, 8]          # backs off instead of retrying every second

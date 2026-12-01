@@ -1079,8 +1079,11 @@ class Session:
                 if self.compaction_needed() and not self.compacting:
                     self.compact(self._provider_override or provider)
                 self._supersede_reads()
+                from . import masking
+                masking.stub_args_in_place(          # old write/edit bodies are on disk: stop re-sending them
+                    self.messages, keep=getattr(self.settings, "mask_keep", masking.KEEP),
+                    scripts=getattr(self.settings, "mask_old_results", "off") == "on")
                 if getattr(self.settings, "mask_old_results", "off") == "on":
-                    from . import masking
                     if n := masking.mask_in_place(self.messages, keep=getattr(self.settings, "mask_keep", masking.KEEP)):
                         self.on_event("note", f"trimmed {n} old tool result(s) from the context (mask_old_results)")
                 tool_defs = self._tool_defs()        # load_tools may have added a group

@@ -76,3 +76,84 @@ def mask_in_place(messages: list[dict], keep: int = KEEP, batch: int = BATCH, mi
     for i, name, args, t in todo:
         messages[i]["content"] = stub(name, args, t)
     return len(todo)
+
+
+# ---------------------------------------------------------------- old tool-call ARGUMENTS
+# The calls themselves are carried too: a `write` of a 400-line file re-sends those 400 lines on every later
+# request, long after they are on disk. Measured over real sessions, old call arguments cost more token-reads than
+# all tool results together. `write` and `edit` bodies are always safe to stub (the file holds them; a failed call
+# is left alone), so this runs by default; bash/python script bodies only with mask_old_results = "on".
+ARG_MARK = "[on disk"
+FILE_ARGS = {"write": ("content",), "edit": ("old_string", "new_string")}
+SCRIPT_ARGS = {"bash": ("command",), "python": ("code",), "powershell": ("command",)}
+
+
+def _lines(text: str) -> int:
+    return text.count("\n") + 1
+
+
+def _arg_stub(tool: str, key: str, value: str, args: dict) -> str:
+    path = str(args.get("path", ""))[:120]
+    n = _lines(value)
+    if tool == "write":
+        return f"{ARG_MARK}: {n} lines written to {path} — read the file if you need them]"
+    if tool == "edit":
+        side = "replaced" if key == "old_string" else "now in the file"
+        return f"{ARG_MARK}: {n} lines {side} ({path}) — read the file if you need them]"
+    head = value.splitlines()[0][:160] if value else ""
+    return f"{head}\n[… {n - 1} more lines of this {tool} script elided to save space; it already ran]"
+
+
+def eligible_args(messages: list[dict], keep: int = KEEP, min_tokens: int = MIN_TOKENS,
+                  scripts: bool = False) -> list[tuple[int, int, str, str]]:
+    """(message index, call index, tool, arg key) of big old call arguments not yet stubbed."""
+    tables = dict(FILE_ARGS, **(SCRIPT_ARGS if scripts else {}))
+    failed = {m.get("tool_call_id") for m in messages if m.get("role") == "tool" and m.get("is_error")}
+    reqs = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    out = []
+    for i, m in enumerate(messages):
+        if m.get("role") != "assistant" or not m.get("tool_calls"):
+            continue
+        if sum(1 for r in reqs if r > i) <= keep:
+            continue
+        for j, c in enumerate(_calls(m)):
+            keys = tables.get(c.get("name", ""))
+            if not keys or c.get("id") in failed:
+                continue
+            args = c.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if not isinstance(args, dict):
+                continue
+            for k in keys:
+                v = args.get(k)
+                if isinstance(v, str) and _toks(v) >= min_tokens and not v.startswith(ARG_MARK) \
+                        and "more lines of this" not in v:
+                    out.append((i, j, c.get("name", ""), k))
+    return out
+
+
+def stub_args_in_place(messages: list[dict], keep: int = KEEP, batch: int = BATCH, min_tokens: int = MIN_TOKENS,
+                       scripts: bool = False) -> int:
+    """Stub big old write/edit (and with `scripts`, bash/python) arguments once `batch` are waiting — batched for the
+    same prompt-cache reason as results. The arguments stay a dict (or JSON string) of the same shape: providers
+    require a tool call's input to be an object. Returns how many values were stubbed."""
+    todo = eligible_args(messages, keep, min_tokens, scripts)
+    if len(todo) < max(1, batch):
+        return 0
+    for i, j, tool, key in todo:
+        msg = messages[i]
+        raw = msg["tool_calls"]
+        calls = json.loads(raw) if isinstance(raw, str) else raw
+        call = calls[j]
+        args = call.get("arguments")
+        as_text = isinstance(args, str)
+        args = json.loads(args) if as_text else dict(args)
+        args[key] = _arg_stub(tool, key, args[key], args)
+        call["arguments"] = json.dumps(args, ensure_ascii=False) if as_text else args
+        if isinstance(raw, str):
+            msg["tool_calls"] = json.dumps(calls, ensure_ascii=False)
+    return len(todo)

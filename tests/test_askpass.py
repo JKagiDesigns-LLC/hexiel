@@ -137,3 +137,36 @@ def test_tui_secret_screen_is_masked_and_returns_the_value():
             await pilot.pause()
     asyncio.run(drive())
     assert got == [PW, None]
+
+
+def test_an_open_prompt_counts_as_waiting_so_the_command_is_not_parked_under_it():
+    import threading as th
+    import time
+    started, release = th.Event(), th.Event()
+
+    def ask(prompt):
+        started.set()
+        release.wait(5)
+        return "pw"
+    with askpass.Askpass(ask) as gate:
+        t = th.Thread(target=gate._answer, args=("[sudo] password for me:",))
+        t.start()
+        started.wait(5)
+        time.sleep(0.3)
+        assert gate.waited >= 0.25            # counted while the dialog is still open
+        release.set()
+        t.join(5)
+    assert gate.waited >= 0.25 and not gate.unanswered
+
+
+def test_an_unanswered_prompt_gives_up_and_says_the_user_is_away(monkeypatch):
+    monkeypatch.setattr(askpass, "PROMPT_TIMEOUT", 0)
+    with askpass.Askpass(lambda p: None) as gate:
+        assert gate._answer("[sudo] password for me:") is None
+    assert gate.unanswered and "nobody answered" in gate.note()
+
+
+def test_leaving_the_gate_signals_an_open_prompt_to_close():
+    with askpass.Askpass(lambda p: None) as gate:
+        assert not gate.gone.is_set()
+    assert gate.gone.is_set()

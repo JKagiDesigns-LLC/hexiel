@@ -502,8 +502,15 @@ def make_app(session: Session, driver=None) -> web.Application:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
                     try:
-                        handle_ws_message(json.loads(msg.data))
-                    except (ValueError, KeyError, TypeError):
+                        data = json.loads(msg.data)
+                        if data.get("t") == "send" and str(data.get("text", "")).lstrip().startswith("/"):
+                            # slash commands may block for seconds (/bug and /share post to the network,
+                            # /remote-control waits for the relay, /mcp starts servers): off the event loop, which
+                            # also carries the relay tunnel and every other tab. Awaited, so order is kept.
+                            await asyncio.get_running_loop().run_in_executor(None, handle_ws_message, data)
+                        else:
+                            handle_ws_message(data)
+                    except (ValueError, KeyError, TypeError, AttributeError):
                         pass
                 elif msg.type == WSMsgType.ERROR:
                     break

@@ -3379,6 +3379,13 @@ class HexielTUI(App):
         except Exception:  # noqa: BLE001 - the command line is a courtesy
             pass
 
+        notify = getattr(self.session, "remote_notify", None)
+        if callable(notify):          # driven from the phone: the password is typed here, so say so there
+            try:
+                notify("approval", f"password needed at the computer — {prompt}"[:200])
+            except Exception:  # noqa: BLE001 - the push is a courtesy
+                pass
+
         def show() -> None:
             self.activity.phase("approval")
             self.notify_user("hexiel needs a password", prompt)
@@ -3389,9 +3396,12 @@ class HexielTUI(App):
             holder["result"] = value or None
             holder["event"].set()
 
+        from .askpass import PROMPT_TIMEOUT
+        gone = self.session.__dict__.get("_askpass_gone")     # the command finished or was parked
+        deadline = time.time() + PROMPT_TIMEOUT
         self._post(show)
         while not holder["event"].wait(0.5):
-            if self.session._stop.is_set():
+            if self.session._stop.is_set() or (gone is not None and gone.is_set()) or time.time() > deadline:
                 def close() -> None:
                     if isinstance(self.screen, SecretScreen):
                         self.screen.dismiss(None)

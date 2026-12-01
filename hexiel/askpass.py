@@ -62,6 +62,9 @@ exec {sudo} -A "$@"
 """
 
 
+PROMPT_TIMEOUT = 600   # an unanswered password prompt gives up after this (the person is away): never wait all night
+
+
 def _is_sudo_prompt(prompt: str) -> bool:
     return "[sudo]" in prompt or prompt.lower().startswith("password for ") or "sudo" in prompt.lower()
 
@@ -76,11 +79,21 @@ class Askpass:
         self.stop = stop
         self.prompts: list[str] = []       # what was asked (shown to the model; never the answers)
         self.declined = False
-        self.waited = 0.0                  # seconds spent waiting for the person: added to the command's timeout
+        self._waited = 0.0                 # finished waits for the person (see `waited`)
+        self._asking_since: float | None = None
+        self.unanswered = False            # the prompt timed out with nobody there
+        self.gone = threading.Event()      # the command finished or was parked: an open prompt gives up
         self._seen: dict[str, int] = {}
         self._lock = threading.Lock()
         self._dir: str | None = None
         self._server: socket.socket | None = None
+
+    @property
+    def waited(self) -> float:
+        """Seconds spent waiting for the person, INCLUDING a prompt open right now — it is added to the command's
+        timeout, so a person still typing never sees their command parked under the dialog."""
+        since = self._asking_since
+        return self._waited + (time.time() - since if since is not None else 0.0)
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -108,6 +121,7 @@ class Askpass:
         return self
 
     def __exit__(self, *exc) -> None:
+        self.gone.set()                    # an unanswered prompt closes; the helper gets "no password"
         self._closing.set()
         if self._server is not None:
             try:
@@ -162,12 +176,16 @@ class Askpass:
             if self._seen[key] > 1:
                 self.cache.pop(key, None)                # asked again: what we gave was wrong
             started = time.time()
+            self._asking_since = started
             try:
                 answer = self.ask(key + (" (that was not accepted — try again)" if self._seen[key] > 1 else ""))
             except Exception:  # noqa: BLE001 - a broken UI must fail the prompt, not hang the command
                 answer = None
             finally:
-                self.waited += time.time() - started
+                self._asking_since = None
+                self._waited += time.time() - started
+            if not answer and time.time() - started >= PROMPT_TIMEOUT - 1:
+                self.unanswered = True
             if not answer:
                 self.declined = True
                 return None
@@ -182,6 +200,10 @@ class Askpass:
         if not self.prompts:
             return ""
         asked = "; ".join(dict.fromkeys(p[:80] for p in self.prompts))
+        if self.unanswered:
+            return (f"\n[hexiel asked the user for a password ({asked}) and nobody answered within "
+                    f"{PROMPT_TIMEOUT // 60} minutes, so the command got none. The user is probably away: do not retry "
+                    "it; continue with work that needs no password, or end your turn and say what needs their password.]")
         if self.declined:
             return (f"\n[hexiel asked the user for a password ({asked}) and they cancelled. Do not retry the "
                     "command; ask the user how they want to proceed.]")

@@ -492,3 +492,12 @@ def test_the_assistant_chat_is_resumed_with_its_phone_instructions(tmp_path, mon
     first.save()
     again = remote.load_assistant(str(work))
     assert again.id == first.id and again.messages == first.messages
+
+
+def test_title_is_what_the_person_typed_not_the_environment_note(tmp_path):
+    session = make_session(tmp_path)
+    session.messages = [
+        {"role": "user", "content": "[system] background task bg-1 finished (exit code 0)"},
+        {"role": "user", "content": "[environment — fresh facts for this turn only]\nToday's date: 2026-11-30\n"
+                                    "branch: main · HEAD: abc\n\nfix the login page"}]
+    assert remote.chat_title(session) == "fix the login page"

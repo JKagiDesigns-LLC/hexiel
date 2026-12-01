@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -30,6 +31,7 @@ ALLOWED_PREFIXES = ("/static/", "/api/")
 ALLOWED_EXACT = ("/", "/ws")
 MAX_BODY = 8 * 1024 * 1024
 BACKOFF_CAP = 60
+STABLE_AFTER = 30         # seconds a relay connection must last before the reconnect backoff starts over
 RUN_TIMEOUT = 30 * 60
 SERVICE_PORT = 8778           # the background service's local web UI (8777 stays free for `hexiel --serve`)
 SERVICE_NAME = "hexiel-remote"
@@ -75,8 +77,11 @@ def chat_title(session) -> str:
         content = msg.get("content")
         if isinstance(content, list):
             content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
-        text = " ".join(str(content or "").split())
-        if text and not text.startswith("<auto-compaction>"):
+        from .session import strip_env_note
+        # what the person typed: not the per-turn environment note saved in front of it (every title read
+        # "[environment — fresh facts for this turn only] Today's date: …"), nor hexiel's own [system] notes
+        text = " ".join(strip_env_note(str(content or "")).split())
+        if text and not text.startswith(("<auto-compaction>", "[system]", "(You stopped")):
             return text[:80]
     return ""
 
@@ -182,9 +187,15 @@ class Tunnel:
         import aiohttp
         delay = 1
         while not self.stop.is_set():
+            began = time.monotonic()
             try:
                 await self._connect_once(aiohttp)
-                delay = 1
+                # back to a quick retry only after a connection that lasted: a relay that accepts and closes
+                # at once (duplicate chat, limit enforced after the handshake) must not be hammered every second
+                if time.monotonic() - began > STABLE_AFTER:
+                    delay = 1
+                elif not self.stop.is_set():
+                    self.say("the relay closed the connection right away — retrying")
             except aiohttp.WSServerHandshakeError as exc:
                 note = {401: "device token rejected — run `hexiel remote login`",
                         402: "no active Hexiel Remote subscription — see https://remote.hexiel.tech",
@@ -293,6 +304,8 @@ class Tunnel:
                 local = await self._await_local(frame["sid"])
                 if local is not None:
                     await local.send_str(frame["data"])
+                else:                                # no local socket came up: make the browser reconnect
+                    await ws.send_json({"t": "ws_close", "sid": frame["sid"]})
             elif kind == "ws_close":
                 await self._close_local(frame["sid"])
             elif kind == "run" and self.kind == "runner":
@@ -322,8 +335,13 @@ class Tunnel:
 
     async def _ws_open(self, ws, http, f: dict) -> None:
         sid = f["sid"]
-        local = await http.ws_connect(self.local.replace("http", "ws", 1) + "/ws",
-                                      max_msg_size=32 * 1024 * 1024)
+        try:
+            local = await http.ws_connect(self.local.replace("http", "ws", 1) + "/ws",
+                                          max_msg_size=32 * 1024 * 1024)
+        except Exception:                        # noqa: BLE001 - e.g. the local server is restarting
+            # tell the browser, so it reconnects — otherwise its socket looks open and every message is lost
+            await ws.send_json({"t": "ws_close", "sid": sid})
+            return
         self.local_ws[sid] = local
         async for msg in local:
             if msg.type.name == "TEXT":

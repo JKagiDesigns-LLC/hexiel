@@ -97,3 +97,52 @@ def test_a_session_masks_between_requests_only_when_on(tmp_path):
     on, off = run("on"), run("off")
     assert sum(1 for t in on if t.startswith("[older read")) == 8
     assert all(t == BIG for t in off)
+
+
+# ---- old tool-call arguments
+
+def _conv(n_old: int, args_as_text: bool = False, fail_first: bool = False) -> list[dict]:
+    import json as _j
+    body = "\n".join(f"line {i} " + "x" * 30 for i in range(60))            # ~600 tokens
+    msgs = []
+    for i in range(n_old):
+        args = {"path": f"f{i}.py", "content": body}
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"w{i}", "name": "write", "arguments": _j.dumps(args) if args_as_text else args}]})
+        msgs.append({"role": "tool", "tool_call_id": f"w{i}", "content": "wrote",
+                     "is_error": fail_first and i == 0})
+    for _ in range(masking.KEEP + 1):
+        msgs += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "go on"}]
+    return msgs
+
+
+def test_old_write_bodies_are_stubbed_in_a_batch_and_stay_objects():
+    msgs = _conv(masking.BATCH)
+    assert masking.stub_args_in_place(msgs) == masking.BATCH
+    args = msgs[0]["tool_calls"][0]["arguments"]
+    assert isinstance(args, dict) and args["path"] == "f0.py"
+    assert args["content"].startswith(masking.ARG_MARK) and "60 lines written to f0.py" in args["content"]
+    assert masking.stub_args_in_place(msgs) == 0                              # idempotent
+
+
+def test_too_few_waits_for_a_batch_and_failed_writes_are_kept():
+    assert masking.stub_args_in_place(_conv(masking.BATCH - 1)) == 0          # cache-friendly: wait for a batch
+    msgs = _conv(masking.BATCH + 1, fail_first=True)
+    masking.stub_args_in_place(msgs)
+    assert not msgs[0]["tool_calls"][0]["arguments"]["content"].startswith(masking.ARG_MARK)   # never reached disk
+
+
+def test_json_string_arguments_stay_json_strings():
+    import json as _j
+    msgs = _conv(masking.BATCH, args_as_text=True)
+    masking.stub_args_in_place(msgs)
+    args = msgs[0]["tool_calls"][0]["arguments"]
+    assert isinstance(args, str) and _j.loads(args)["content"].startswith(masking.ARG_MARK)
+
+
+def test_recent_calls_and_scripts_are_left_alone_by_default():
+    msgs = _conv(masking.BATCH)
+    msgs.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "b", "name": "bash", "arguments": {"command": "cat <<'EOF'\n" + "y" * 2000 + "\nEOF"}}]})
+    masking.stub_args_in_place(msgs)
+    assert msgs[-1]["tool_calls"][0]["arguments"]["command"].endswith("EOF")

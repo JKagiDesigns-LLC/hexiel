@@ -387,7 +387,24 @@ def _tasks_tool(args: dict, ctx: ToolContext) -> ToolResult:
         except (TypeError, ValueError):
             limit = 60.0
         deadline = time.time() + limit
+        pattern = None
+        if args.get("match"):
+            try:
+                pattern = re.compile(str(args["match"]), re.MULTILINE)
+            except re.error as exc:
+                return text_result(f"error: bad match regex: {exc}", True)
         while not task.done and time.time() < deadline:
+            if pattern is not None:
+                with task.lock:
+                    body = "".join(task.out)
+                hit = pattern.search(body)
+                if hit:                       # waited in Python for the line the model cares about: one call, no polling
+                    start = body.rfind("\n", 0, max(0, hit.start() - 1500)) + 1
+                    return text_result(f"({task.id} printed a line matching {args['match']!r} after "
+                                       f"{int(time.time() - task.started)}s; still running)\n"
+                                       + head_tail(body[start:hit.end() + 500].strip(), 3000, 1000))
+            if ctx.stop_event is not None and ctx.stop_event.is_set():
+                return text_result(f"(stopped waiting for {task.id}: the user cancelled)", True)
             time.sleep(0.5)
         if not task.done:
             return text_result(f"({task.id} is still running after waiting {int(limit)}s — "
@@ -488,7 +505,7 @@ def run_cancellable(argv, *, cwd=None, timeout=None, stop=None, input=None, on_t
     subprocess.TimeoutExpired on timeout (both after killing the command) — unless `on_timeout` is given,
     which is called with the LIVE process instead (the caller then owns it, e.g. parking a background task).
     `paused()` returns seconds the command spent waiting on the person (a password prompt): not counted."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else None,
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,   # never the TUI's terminal: `read` would race it for keys
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace",       # binary output must not raise out of the tool
                             start_new_session=(os.name != "nt"))
@@ -549,8 +566,9 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
                                "progress bar. Do NOT poll it — carry on with other work or end your turn: you are "
                                "woken automatically with the result when it finishes. "
                                "Note: it dies if this hexiel process exits.")
-        return text_result(f"running in the background as task {task.id} — poll it with the tasks tool "
-                           f"(op='output', id='{task.id}'); you will be told when it finishes. "
+        return text_result(f"running in the background as task {task.id} — carry on with other work; you are told when "
+                           f"it finishes. To wait for it, or for a line such as a server's 'ready', call tasks with "
+                           f"op='wait', id='{task.id}' (optional match='<regex>'); don't poll op='output' or sleep. "
                            "Note: it dies if this hexiel process exits.")
     if framework:
         return _run_test_suite(argv, cmd, framework, timeout, ctx, shell_label)
@@ -562,6 +580,7 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
     try:
         if gate is not None:
             ctx.session.__dict__["_running_command"] = cmd          # shown above the password prompt
+            ctx.session.__dict__["_askpass_gone"] = gate.gone       # an open prompt closes when the command does
             gate.__enter__()              # sudo / ssh / git passwords: a masked prompt in hexiel's UI
         proc = run_cancellable(argv, cwd=ctx.cwd, timeout=timeout, stop=ctx.stop_event,
                                on_timeout=lambda p: _park_on_timeout(p, f"{shell_label}: {cmd}", parked),
@@ -583,9 +602,9 @@ def _run_shell(args: dict, ctx: ToolContext, argv: list[str], shell_label: str) 
         task = parked["task"]
         preview = task.text()
         body = (f"the command outlived its {timeout:.0f}s timeout — it is parked as background task {task.id} "
-                "and keeps running. Poll it with the tasks tool (op='output', id='"
-                f"{task.id}'), kill it with op='kill', or let it finish (you will be told)"
-                + (f"\noutput so far:\n{head_tail(preview)}" if preview else ""))
+                f"and keeps running. Wait for it with the tasks tool (op='wait', id='{task.id}', optional "
+                "match='<regex>' to stop at a line), kill it with op='kill', or carry on (you will be told when it ends)"
+                + (f"\noutput so far:\n{head_tail(preview)}" if preview else "") + asked)
         return text_result(body)
     from . import condense
     out = []
@@ -1107,16 +1126,26 @@ def _grep(args: dict, ctx: ToolContext) -> ToolResult:
         rx = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     except re.error as exc:
         return text_result(f"error: bad regex: {exc}", True)
+    # Paths relative to the project: absolute ones repeated on every line were ~half of a typical grep result.
+    try:
+        where = os.path.relpath(base, ctx.cwd)
+        if where.startswith(".."):
+            where = str(base)
+    except ValueError:                                   # another drive (Windows)
+        where = str(base)
     rg = shutil.which("rg")
     if rg:
-        cmd = [rg, "--no-heading", "-n", "-m", "80", "--color=never"]
+        cmd = [rg, "--no-heading", "-n", "-m", "80", "--color=never", "--max-columns", "300",
+               "--max-columns-preview"]
         if ignore_case:
             cmd.append("-i")
         if file_glob:
             cmd += ["-g", file_glob]
-        cmd += ["-e", pattern, str(base)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        return text_result(proc.stdout.strip() or "(no matches)")
+        cmd += ["-H", "-e", pattern, where]                # -H: a single-file search still names the file
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                              cwd=ctx.cwd, stdin=subprocess.DEVNULL)
+        lines = [l[2:] if l.startswith("./") else l for l in proc.stdout.strip().splitlines()]
+        return text_result(_cap_grep(lines) or "(no matches)")
     hits = []
     try:
         for dirpath, dirnames, filenames in os.walk(base):
@@ -1130,7 +1159,8 @@ def _grep(args: dict, ctx: ToolContext) -> ToolResult:
                         continue
                     for i, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
                         if rx.search(line):
-                            hits.append(f"{p}:{i}: {line.strip()[:400]}")
+                            shown = p if where == str(base) else Path(where) / p.relative_to(base)
+                            hits.append(f"{shown}:{i}: {line.strip()[:300]}")
                             if len(hits) > 100:
                                 break
                 except OSError:
@@ -1142,6 +1172,24 @@ def _grep(args: dict, ctx: ToolContext) -> ToolResult:
     except OSError as exc:
         return text_result(f"error: {exc}", True)
     return text_result("\n".join(hits) or "(no matches)")
+
+
+GREP_MAX_LINES = 150
+
+
+def _cap_grep(lines: list[str], limit: int = GREP_MAX_LINES) -> str:
+    """At most `limit` matching lines; the rest summarised per file, so the model can narrow the search
+    (a path or glob) instead of paging through thousands of lines it will mostly not read."""
+    if len(lines) <= limit:
+        return "\n".join(lines)
+    rest: dict[str, int] = {}
+    for line in lines[limit:]:
+        name = line.split(":", 1)[0]
+        rest[name] = rest.get(name, 0) + 1
+    top = sorted(rest.items(), key=lambda kv: -kv[1])
+    summary = ", ".join(f"{name} ({n})" for name, n in top[:15]) + (f", … {len(top) - 15} more files" if len(top) > 15 else "")
+    return ("\n".join(lines[:limit]) + f"\n[{len(lines) - limit} more matches not shown — {summary}. "
+            "Narrow it with path= or glob= to see them]")
 
 
 def _list(args: dict, ctx: ToolContext) -> ToolResult:
@@ -1915,10 +1963,11 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                     run_in_background={"type": "boolean"}),
                 run=_run_powershell),
         ToolDef("tasks", "This window's background shell tasks: list them, read a task's output, "
-                "wait for one to finish (op='wait', optional seconds up to 300), or kill one (op must be "
+                "wait for one to finish (op='wait', optional seconds up to 300; match='<regex>' returns as soon as its "
+                "output has a matching line, e.g. a server's 'listening on'), or kill one (op must be "
                 "list | output | wait | kill; output/wait/kill need the task id, e.g. 'bg-1' or just '1').",
                 obj(op={"type": "string", "enum": ["list", "output", "wait", "kill"]},
-                    id={"type": "string"}, seconds={"type": "number"}),
+                    id={"type": "string"}, seconds={"type": "number"}, match={"type": "string"}),
                 readonly=True, always_ok=True, run=_tasks_tool),
         ToolDef("read", "Read a text file with line numbers; supports offset/limit for long files. PDFs come "
                 "back as text by page (scanned pages are read as images). "
@@ -2069,12 +2118,12 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                 obj(name={"type": "string"}), readonly=True, run=_skill),
         ToolDef("todo", "Maintain the project's todo.md (in the directory hexiel was opened in; an existing one is used, never a second file) so multi-step work survives "
                 "any interruption. Actions: create (title, steps[]), add (step, after?), "
-                "update (step, state: ' '~' '), left_off (note), list.",
+                "update (step, state: ' '~' '), left_off (note), list (open steps; all=true includes done ones).",
                 obj(action={"type": "string", "enum": ["create", "add", "update",
                                                        "left_off", "list"]},
                     title={"type": "string"}, steps={"type": "array", "items": {"type": "string"}},
                     step={"type": "string"}, state={"type": "string"},
-                    after={"type": "string"}, note={"type": "string"}),
+                    after={"type": "string"}, note={"type": "string"}, all={"type": "boolean"}),
                 always_ok=True, run=_todo),
         ToolDef("gitlab_mr", "GitLab collaboration: propose (branch+commit+push+merge "
                 "request to the project's origin), propose_from_fork (contributor flow: "

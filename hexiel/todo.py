@@ -145,6 +145,9 @@ def action_add(args: dict, cwd: str) -> str:
     return f"step added at position {insert_at + 1}: {text}"
 
 
+SHOW_OPEN = 25
+
+
 def action_update(args: dict, cwd: str) -> str:
     title, left_off, items = read_todos(cwd)
     if not items:
@@ -152,8 +155,13 @@ def action_update(args: dict, cwd: str) -> str:
     needle = args["step"].strip().lower()
     idx = next((i for i, it in enumerate(items) if needle in it.text.lower()), None)
     if idx is None:
-        states = "\n".join(f"  [{i.state}] {i.text}" for i in items)
-        return f"error: no step matches '{needle}'. Current items:\n{states}"
+        # only what could be meant: open steps (a done one rarely is) — a 130-item list was 10k chars per miss
+        open_items = [i for i in items if i.state != "x"]
+        states = "\n".join(f"  [{i.state}] {i.text}" for i in open_items[:SHOW_OPEN]) or "  (none open)"
+        more = f"\n  … {len(open_items) - SHOW_OPEN} more open" if len(open_items) > SHOW_OPEN else ""
+        done = len(items) - len(open_items)
+        return (f"error: no step matches '{needle}'. Open steps:\n{states}{more}"
+                + (f"\n  ({done} done not shown)" if done else ""))
     state = args.get("state", "x")
     if state not in (" ", "~", "x"):
         return "error: state must be ' ' (queued), '~' (in-progress), or 'x' (done)"
@@ -185,8 +193,15 @@ def action_list(args: dict, cwd: str) -> str:
         return "(no todo list; create one with the todo tool when a task is multi-step)"
     icon = {" ": " ", "~": "~", "x": "x"}
     lines = [f"todo — {title}" + (f" (left off: {left_off})" if left_off else "")]
+    show_all = bool(args.get("all"))
+    done = [i for i in items if i.state == "x"]
     for item in items:
-        lines.append(f"  [{icon[item.state]}] {item.text}")
+        if show_all or item.state != "x":
+            lines.append(f"  [{icon[item.state]}] {item.text}")
+    if done and not show_all:      # done steps are history: counted, not re-sent every list
+        lines.append(f"  ({len(done)}/{len(items)} done — list with all=true to see them)")
+    if items and len(done) == len(items):
+        lines.append("  todo complete")
     return "\n".join(lines)
 
 

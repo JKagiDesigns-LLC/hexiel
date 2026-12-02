@@ -1578,6 +1578,9 @@ class Session:
                 absent.add("container")
         except Exception:  # noqa: BLE001
             pass
+        from . import phone
+        if not phone.connected(self):              # offered only while the hexiel phone app is on this chat
+            absent.add("phone")
         return absent
 
     def _stream_once(self, provider, tool_defs) -> dict:

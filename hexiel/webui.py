@@ -22,6 +22,7 @@ from aiohttp import WSMsgType, web
 from . import leaks
 from . import media as media_mod
 from . import memory as memory_mod
+from . import phone as phone_mod
 from . import prompt_edit
 from . import settings_edit
 from .config import approve_mode
@@ -503,6 +504,12 @@ def make_app(session: Session, driver=None) -> web.Application:
                 if msg.type == WSMsgType.TEXT:
                     try:
                         data = json.loads(msg.data)
+                        if data.get("t") == "phone_hello":     # the hexiel phone app: the AI may control it
+                            phone_mod.link(session).attach(id(ws), data, phone_sender(ws))
+                            continue
+                        if data.get("t") == "phone_result":    # may come on a reconnected socket: matched by id
+                            phone_mod.link(session).resolve(data)
+                            continue
                         if data.get("t") == "send" and str(data.get("text", "")).lstrip().startswith("/"):
                             # slash commands may block for seconds (/bug and /share post to the network,
                             # /remote-control waits for the relay, /mcp starts servers): off the event loop, which
@@ -516,7 +523,18 @@ def make_app(session: Session, driver=None) -> web.Application:
                     break
         finally:
             state.clients.pop(ws, None)
+            phone_mod.link(session).detach(id(ws))
         return ws
+
+    def phone_sender(ws):
+        """Send one frame to this phone from any thread (the phone tool runs on the turn's worker thread)."""
+        loop = asyncio.get_running_loop()
+
+        def send(frame: dict) -> None:
+            if ws.closed:
+                raise ConnectionError("the phone's socket closed")
+            asyncio.run_coroutine_threadsafe(ws.send_str(json.dumps(frame)), loop).result(5)
+        return send
 
     heal = {"ws": None, "incidents": [], "description": "", "changes": None}
 

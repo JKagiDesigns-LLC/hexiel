@@ -90,7 +90,8 @@ ASSISTANT_NOTE = """[Assistant mode] You are the user's personal assistant on th
 Hexiel phone app — often by voice, and the reply may be read aloud. Answer briefly, in plain spoken sentences:
 no tables, no code blocks and no long lists unless asked. You can look things up, read and search files, run
 commands and use every tool you have; anything that changes files or runs a command still asks for approval,
-which the user answers on the phone."""
+which the user answers on the phone. "Turn it down", "set a timer", "open my photos" and the like mean the phone
+itself: use the phone tool when it is offered."""
 
 
 def assistant_sid(device_id: str) -> str:

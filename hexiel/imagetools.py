@@ -12,6 +12,17 @@ ops
   gif      frames (list or glob) → animated GIF
   qr       a QR code for `text` (segno when installed, else qrcode)
   icons    favicon.ico + web/iOS/Android icon sizes from one image into a folder
+  chart    bar / hbar / line / pie chart from `data` → `out` (matplotlib when installed, else Pillow)
+  card     a title / social card: `preset`, background (colour, "#a,#b" gradient or an image), title, subtitle, logo
+  generate an AI image from `prompt` (+ `reference` images to edit): OpenAI, Gemini, OpenRouter, DeepInfra or a
+           local ComfyUI — see imagegen.py; `provider`, `model`, `n`, `aspect`, `quality`, `negative` (ComfyUI)
+  help     this text
+
+presets (create, card, chart, generate: `preset` instead of width/height): see PRESETS below.
+
+chart data: {"Mon": 3, "Tue": 5} | {"labels": [...], "values": [...]} | {"labels": [...], "series": {"A": [...], "B": [...]}}
+  args: chart="bar|hbar|line|pie", title, background, color (one-series colour), out
+card args: title, subtitle, logo (path), color (text), background, align ("left" | "center"), preset (default og)
 
 edit/create steps (a list of objects, each with "do"):
   crop {box:[x,y,w,h]} | {trim:true} | {aspect:"16:9"}      resize {width?,height?,fit:"contain|cover|stretch"} | {scale:0.5}
@@ -21,6 +32,8 @@ edit/create steps (a list of objects, each with "do"):
   replace_color {from, to, tolerance?}     transparent {color, tolerance?}     opacity {value 0..1}
   round_corners {radius}     border {width, color}     shadow {offset?, blur?, color?}
   text {text, at:"x,y"|"center|top|bottom|top-left|…", size?, color?, stroke?, stroke_color?, background?, font?}
+       wrapping: max_width (px or "80%") wraps lines; box:[x,y,w,h] wraps AND shrinks the font until it fits the box
+       (size = the largest allowed); align "left|center|right", valign "top|middle|bottom" (in the box), line_spacing
   shape {kind:"rect|ellipse|line|arrow", box:[x,y,w,h] | points:[[x,y],…], color?, fill?, width?}
   watermark {text | image, at?, opacity?, size?}     redact {box:[x,y,w,h], mode:"black|blur|pixelate"}
   paste {image, at:"x,y"|position, width?}     gradient {from, to, direction:"vertical|horizontal"} (fills the canvas)
@@ -44,12 +57,39 @@ ICON_SETS = {
     "android": [36, 48, 72, 96, 144, 192, 512],
 }
 
+PRESETS = {   # name: (width, height) — common social / web / print canvases
+    "og": (1200, 630), "twitter": (1600, 900), "twitter-header": (1500, 500), "linkedin": (1200, 627),
+    "facebook-cover": (820, 312), "instagram-square": (1080, 1080), "instagram-portrait": (1080, 1350),
+    "instagram-story": (1080, 1920), "youtube-thumb": (1280, 720), "youtube-banner": (2560, 1440),
+    "pinterest": (1000, 1500), "slide": (1920, 1080), "hd": (1920, 1080), "4k": (3840, 2160),
+    "favicon": (512, 512), "app-icon": (1024, 1024), "a4": (2480, 3508), "letter": (2550, 3300),
+}
+PRINT_DPI = {"a4": 300, "letter": 300}
+
 
 class ImageError(ValueError):
     """A problem the model can fix (bad argument, missing file): said as one line, never a traceback."""
 
 
 # ---------------------------------------------------------------- small helpers
+
+def preset_size(name) -> tuple[int, int]:
+    key = str(name or "").strip().lower().replace("_", "-").replace(" ", "-")
+    key = {"instagram": "instagram-square", "story": "instagram-story", "youtube": "youtube-thumb", "x": "twitter",
+           "open-graph": "og", "opengraph": "og", "icon": "app-icon"}.get(key, key)
+    if key not in PRESETS:
+        raise ImageError(f"unknown preset {name!r} — one of: " + ", ".join(f"{k} {w}×{h}" for k, (w, h) in PRESETS.items()))
+    return PRESETS[key]
+
+
+def _canvas_size(args: dict, default=(1200, 630)) -> tuple[int, int]:
+    if args.get("preset"):
+        return preset_size(args["preset"])
+    w, h = int(args.get("width") or default[0]), int(args.get("height") or default[1])
+    if w * h > 64_000_000:
+        raise ImageError("that canvas is too large (over 64 megapixels)")
+    return w, h
+
 
 def _pil():
     try:
@@ -203,6 +243,8 @@ def _save(img, out: Path, quality: int | None = None, strip: bool = False, keep_
         img = img.convert("RGB")
     if fmt == "GIF" and img.mode not in ("P", "L"):
         img = img.convert("P", palette=_pil().Palette.ADAPTIVE)
+    if img.info.get("dpi") and fmt in ("JPEG", "PNG", "TIFF", "PDF"):
+        kw["resolution" if fmt == "PDF" else "dpi"] = img.info["dpi"][0] if fmt == "PDF" else img.info["dpi"]
     if keep_exif and not strip and fmt in ("JPEG", "WEBP", "PNG"):
         kw["exif"] = keep_exif
     img.save(out, fmt, **kw)
@@ -213,6 +255,98 @@ def _default_out(path: Path | None, cwd: str, suffix: str, ext: str | None = Non
     if path is None:
         return Path(cwd) / f"image{suffix}{ext or '.png'}"
     return path.with_name(f"{path.stem}{suffix}{ext or path.suffix}")
+
+
+def _wrap(draw, text: str, font, max_w: int, stroke: int = 0) -> str:
+    """Greedy word wrap to max_w pixels; keeps the text's own line breaks, splits a word longer than a line."""
+    def width(t):
+        b = draw.textbbox((0, 0), t, font=font, stroke_width=stroke)
+        return b[2] - b[0]
+    out = []
+    for para in str(text).split("\n"):
+        line = ""
+        for word in para.split(" "):
+            trial = f"{line} {word}" if line else word
+            if width(trial) <= max_w or not line and width(word) <= max_w:
+                line = trial
+                continue
+            if line:
+                out.append(line)
+            while width(word) > max_w and len(word) > 1:          # a word wider than the line: break it
+                k = len(word)
+                while k > 1 and width(word[:k]) > max_w:
+                    k -= 1
+                out.append(word[:k])
+                word = word[k:]
+            line = word
+        out.append(line)
+    return "\n".join(out)
+
+
+def _measure(text, size, name, stroke, spacing, max_w):
+    from PIL import Image, ImageDraw
+    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    font = _font(size, name)
+    wrapped = _wrap(draw, text, font, max_w, stroke) if max_w else text
+    sp = int(size * ((spacing or 1.15) - 1))
+    bbox = draw.multiline_textbbox((0, 0), wrapped, font=font, stroke_width=stroke, spacing=sp)
+    return font, wrapped, sp, bbox
+
+
+def _len(value, total: int) -> int:
+    s = str(value).strip()
+    return int(float(s[:-1]) * total / 100) if s.endswith("%") else int(float(s))
+
+
+def _fit(text, bw, bh, max_size, name=None, stroke=0, spacing=0.0):
+    """The largest font size (≤ max_size) whose wrapped text fits a bw×bh box: (font, wrapped, spacing, bbox)."""
+    lo, hi, best = 6, int(max_size), None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        m = _measure(text, mid, name, stroke, spacing, bw)
+        if m[3][2] - m[3][0] <= bw and m[3][3] - m[3][1] <= bh:
+            best, lo = m, mid + 1
+        else:
+            hi = mid - 1
+    return best or _measure(text, 6, name, stroke, spacing, bw)
+
+
+def _text(img, step: dict):
+    """The text step: plain, wrapped to max_width, or wrapped and shrunk to fit a box."""
+    from PIL import Image, ImageDraw
+    out = _rgba(img).copy()
+    W, H = out.size
+    text = str(step.get("text", ""))
+    stroke = int(step.get("stroke", 0))
+    align = str(step.get("align", "center")).lower().replace("centre", "center")
+    if align not in ("left", "center", "right"):
+        raise ImageError("align: left, center or right")
+    spacing = float(step.get("line_spacing", 0) or 0)
+    name = step.get("font")
+    box = _box(step["box"], out) if step.get("box") else None
+    if box:
+        bw, bh = box[2] - box[0], box[3] - box[1]
+        font, wrapped, sp, bbox = _fit(text, bw, bh, int(step.get("size", 0) or max(12, bh)), name, stroke, spacing)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        x = box[0] + {"left": 0, "center": (bw - tw) // 2, "right": bw - tw}[align]
+        va = str(step.get("valign", "middle")).lower()
+        y = box[1] + (0 if va == "top" else bh - th if va == "bottom" else (bh - th) // 2)
+    else:
+        max_w = _len(step["max_width"], W) if step.get("max_width") else 0
+        font, wrapped, sp, bbox = _measure(text, int(step.get("size", max(14, H // 12))), name, stroke, spacing, max_w)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        x, y = _place(step.get("at", "center"), (tw, th), out.size)
+    if step.get("background"):
+        p = max(6, th // 4) if not box else max(6, min(th, tw) // 12)
+        layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+        ImageDraw.Draw(layer).rounded_rectangle((x - p, y - p, x + tw + p, y + th + p), p,
+                                                fill=_color(step["background"]) + (int(255 * float(step.get("background_opacity", 0.75))),))
+        out.alpha_composite(layer)
+    draw = ImageDraw.Draw(out)
+    draw.multiline_text((x - bbox[0], y - bbox[1]), wrapped, font=font, fill=_color(step.get("color"), "white"),
+                        stroke_width=stroke, stroke_fill=_color(step.get("stroke_color"), "black"),
+                        align=align, spacing=sp)
+    return out
 
 
 # ---------------------------------------------------------------- steps
@@ -362,25 +496,7 @@ def _apply(img, step: dict, cwd: str):
         base.alpha_composite(grad)
         return base
     if do == "text":
-        out = _rgba(img).copy()
-        draw = ImageDraw.Draw(out)
-        text = str(step.get("text", ""))
-        font = _font(int(step.get("size", max(14, H // 12))), step.get("font"))
-        stroke = int(step.get("stroke", 0))
-        bbox = draw.multiline_textbbox((0, 0), text, font=font, stroke_width=stroke, align=step.get("align", "center"))
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        x, y = _place(step.get("at", "center"), (tw, th), out.size)
-        if step.get("background"):
-            p = max(6, th // 4)
-            layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
-            ImageDraw.Draw(layer).rounded_rectangle((x - p, y - p, x + tw + p, y + th + p), p,
-                                                    fill=_color(step["background"]) + (int(255 * float(step.get("background_opacity", 0.75))),))
-            out.alpha_composite(layer)
-            draw = ImageDraw.Draw(out)
-        draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=_color(step.get("color"), "white"),
-                            stroke_width=stroke, stroke_fill=_color(step.get("stroke_color"), "black"),
-                            align=step.get("align", "center"))
-        return out
+        return _text(img, step)
     if do == "shape":
         out = _rgba(img).copy()
         draw = ImageDraw.Draw(out)
@@ -502,17 +618,36 @@ def edit(args: dict, cwd: str) -> tuple[str, list]:
 
 
 def create(args: dict, cwd: str) -> tuple[str, list]:
-    Image = _pil()
-    w, h = int(args.get("width") or 1200), int(args.get("height") or 630)
-    if w * h > 64_000_000:
-        raise ImageError("that canvas is too large (over 64 megapixels)")
-    bg = args.get("background", "white")
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0) if str(bg).lower() == "transparent" else _color(bg) + (255,))
+    w, h = _canvas_size(args)
+    img = _background(args.get("background", "white"), (w, h), cwd)
     for step in args.get("steps") or []:
         img = _apply(img, step, cwd)
+    dpi = PRINT_DPI.get(str(args.get("preset") or "").lower())
+    if dpi:
+        img.info["dpi"] = (dpi, dpi)
     out = _resolve(args["out"], cwd) if args.get("out") else _default_out(None, cwd, "")
-    _save(img, out, args.get("quality"))
-    return f"created {_summary(out, img)}", [out]
+    _save(img, out, args.get("quality") if isinstance(args.get("quality"), int) else None)
+    return f"created {_summary(out, img)}" + (f" at {dpi} dpi" if dpi else ""), [out]
+
+
+def _background(bg, size: tuple[int, int], cwd: str):
+    """A canvas: "transparent", a colour, "#from,#to" (a vertical gradient) or an image file (cover-fitted)."""
+    Image = _pil()
+    s = str(bg if bg not in (None, "") else "white").strip()
+    if s.lower() == "transparent":
+        return Image.new("RGBA", size, (0, 0, 0, 0))
+    if "," in s and not s.lower().startswith(("rgb", "hsl")) and s.count(",") <= 2:
+        stops = [p.strip() for p in s.split(",") if p.strip()]
+        across = any(p.lower() in ("horizontal", "h") for p in stops)
+        stops = [p for p in stops if p.lower() not in ("horizontal", "h", "vertical", "v")]
+        base = Image.new("RGBA", size, _color(stops[0]) + (255,))
+        return _apply(base, {"do": "gradient", "from": stops[0], "to": stops[-1],
+                             "direction": "horizontal" if across else "vertical"}, cwd)
+    p = _resolve(s, cwd)
+    if p.suffix.lower() in FORMATS or p.suffix.lower() in (".heic", ".heif"):
+        from PIL import ImageOps
+        return ImageOps.fit(_rgba(_open(p)), size, Image.LANCZOS)
+    return Image.new("RGBA", size, _color(s) + (255,))
 
 
 def _expand(paths, cwd: str) -> list[Path]:
@@ -758,18 +893,347 @@ def icons(args: dict, cwd: str) -> tuple[str, list]:
             preview + [ico])
 
 
+# ---------------------------------------------------------------- charts and cards
+
+# a validated categorical order (colour-blind separated), light and dark surfaces
+SERIES_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+SERIES_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"]
+
+
+def _chart_data(data) -> tuple[list[str], dict[str, list[float]]]:
+    if isinstance(data, str):
+        import json
+        try:
+            data = json.loads(data)
+        except ValueError:
+            raise ImageError("chart data must be JSON: {\"Mon\": 3} or {\"labels\": [...], \"values\": [...]}") from None
+    if isinstance(data, list) and data and all(isinstance(r, (list, tuple)) and len(r) == 2 for r in data):
+        data = {str(a): b for a, b in data}
+    if not isinstance(data, dict) or not data:
+        raise ImageError("chart needs data: {\"Mon\": 3, \"Tue\": 5} | {\"labels\": [...], \"values\": [...]} | "
+                         "{\"labels\": [...], \"series\": {\"A\": [...], \"B\": [...]}}")
+    if "labels" in data:
+        labels = [str(v) for v in data["labels"]]
+        series = data.get("series") or {data.get("name", ""): data.get("values") or []}
+    else:
+        labels, series = [str(k) for k in data], {"": list(data.values())}
+    try:
+        series = {str(k): [float(v) for v in vals] for k, vals in series.items()}
+    except (TypeError, ValueError):
+        raise ImageError("chart values must be numbers") from None
+    for k, vals in series.items():
+        if len(vals) != len(labels):
+            raise ImageError(f"series {k or 'values'} has {len(vals)} values for {len(labels)} labels")
+    if len(series) > 8:
+        raise ImageError("at most 8 series in one chart — fold the rest into 'Other' or make several charts")
+    return labels, series
+
+
+def _nice_ticks(lo: float, hi: float, n: int = 5) -> list[float]:
+    if hi == lo:
+        hi = lo + 1
+    raw = (hi - lo) / n
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw)
+    start = math.floor(lo / step) * step
+    ticks, t = [], start
+    while t <= hi + step * 0.999:
+        ticks.append(round(t, 10))
+        t += step
+    return ticks
+
+
+def _fmt(v: float) -> str:
+    a = abs(v)
+    if a >= 1e9:
+        return f"{v / 1e9:.1f}B".replace(".0B", "B")
+    if a >= 1e6:
+        return f"{v / 1e6:.1f}M".replace(".0M", "M")
+    if a >= 1e4:
+        return f"{v / 1e3:.0f}k"
+    return f"{v:.0f}" if v == int(v) else f"{v:.2f}".rstrip("0")
+
+
+def _is_dark(rgb) -> bool:
+    return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) < 110
+
+
+def chart(args: dict, cwd: str) -> tuple[str, list]:
+    kind = str(args.get("chart") or args.get("kind") or "bar").lower()
+    if kind not in ("bar", "hbar", "line", "pie"):
+        raise ImageError("chart: bar, hbar, line or pie")
+    labels, series = _chart_data(args.get("data"))
+    if kind == "pie" and (len(series) > 1 or any(v < 0 for v in next(iter(series.values())))):
+        raise ImageError("a pie takes one series of non-negative values")
+    W, H = _canvas_size(args, (1200, 675))
+    bg = _color(args.get("background"), "white")
+    dark = _is_dark(bg)
+    palette = SERIES_DARK if dark else SERIES_LIGHT
+    if args.get("color") and len(series) == 1 and kind != "pie":
+        palette = [args["color"]] + palette[1:]
+    out = _resolve(args["out"], cwd) if args.get("out") else Path(cwd) / f"chart-{kind}.png"
+    try:
+        import matplotlib  # noqa: F401
+        engine = "matplotlib"
+        img = _chart_mpl(kind, labels, series, args, W, H, bg, dark, palette)
+    except ImportError:
+        engine = "Pillow"
+        img = _chart_pil(kind, labels, series, args, W, H, bg, dark, palette)
+    _save(img, out)
+    total = sum(len(v) for v in series.values())
+    return (f"{kind} chart ({len(labels)} labels × {len(series)} series, {total} values, {engine}) → "
+            f"{_summary(out, img)}"), [out]
+
+
+def _chart_mpl(kind, labels, series, args, W, H, bg, dark, palette):
+    import io
+
+    import matplotlib
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+    ink, ink2, grid = ("#efefef", "#9c9c9c", "#383838") if dark else ("#191919", "#666666", "#e6e6e6")
+    hexbg = "#{:02x}{:02x}{:02x}".format(*bg[:3])
+    fig, ax = plt.subplots(figsize=(W / 100, H / 100), dpi=100, facecolor=hexbg)
+    ax.set_facecolor(hexbg)
+    names = list(series)
+    if kind == "pie":
+        vals = series[names[0]]
+        ax.pie(vals, labels=labels, colors=(palette * 4)[:len(vals)], autopct="%1.0f%%", startangle=90,
+               counterclock=False, wedgeprops={"edgecolor": hexbg, "linewidth": 2}, textprops={"color": ink})
+        ax.axis("equal")
+    else:
+        x = range(len(labels))
+        k = len(names)
+        for i, nm in enumerate(names):
+            vals = series[nm]
+            if kind == "line":
+                ax.plot(list(x), vals, color=palette[i % 8], linewidth=2, marker="o", markersize=5, label=nm or None)
+            else:
+                width = 0.8 / k
+                pos = [p - 0.4 + width * (i + 0.5) for p in x]
+                (ax.barh if kind == "hbar" else ax.bar)(pos, vals, width * 0.92, color=palette[i % 8], label=nm or None)
+        (ax.set_yticks if kind == "hbar" else ax.set_xticks)(list(x), labels)
+        if kind == "hbar":
+            ax.invert_yaxis()
+        ax.grid(axis="x" if kind == "hbar" else "y", color=grid, linewidth=1)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left" if kind != "hbar" else "bottom"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(colors=ink2)
+        for sp in ax.spines.values():
+            sp.set_color(grid)
+        if k > 1:
+            ax.legend(frameon=False, labelcolor=ink)
+    if args.get("title"):
+        ax.set_title(str(args["title"]), color=ink, fontsize=max(12, H // 36), loc="left", pad=14)
+    fig.tight_layout()
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=hexbg)
+    plt.close(fig)
+    buf.seek(0)
+    img = _pil().open(buf)
+    img.load()
+    return img.convert("RGBA").resize((W, H)) if img.size != (W, H) else img.convert("RGBA")
+
+
+def _chart_pil(kind, labels, series, args, W, H, bg, dark, palette):
+    from PIL import Image, ImageDraw
+    ink, ink2, grid = ((239, 239, 239), (156, 156, 156), (56, 56, 56)) if dark else ((25, 25, 25), (102, 102, 102), (230, 230, 230))
+    img = Image.new("RGBA", (W, H), bg + (255,))
+    d = ImageDraw.Draw(img)
+    u = max(10, min(W, H) // 40)                       # base unit: font size of tick labels
+    small, big = _font(u), _font(int(u * 1.6))
+    cols = [_color(c) for c in palette]
+    pad = u * 2
+    top = pad
+    if args.get("title"):
+        d.text((pad, pad), str(args["title"]), font=big, fill=ink)
+        top += int(u * 3.2)
+    names = list(series)
+    legend = len(names) > 1 or kind == "pie"
+    if legend:                                         # legend row under the title
+        x = pad
+        items = labels if kind == "pie" else names
+        for i, nm in enumerate(items):
+            d.rounded_rectangle((x, top + 2, x + u, top + u + 2), 3, fill=cols[i % 8])
+            d.text((x + u + 6, top), str(nm), font=small, fill=ink)
+            x += u + 16 + int(d.textlength(str(nm), font=small)) + u
+        top += int(u * 2.2)
+    if kind == "pie":
+        vals = series[names[0]]
+        total = sum(vals) or 1
+        r = min(W - 2 * pad, H - top - pad) // 2
+        cx, cy = W // 2, top + (H - top - pad) // 2
+        a = -90.0
+        for i, v in enumerate(vals):
+            sweep = 360 * v / total
+            d.pieslice((cx - r, cy - r, cx + r, cy + r), a, a + sweep, fill=cols[i % 8], outline=bg, width=2)
+            if v / total >= 0.04:
+                mid = math.radians(a + sweep / 2)
+                t = f"{v / total:.0%}"
+                tw = d.textlength(t, font=small)
+                d.text((cx + r * 0.68 * math.cos(mid) - tw / 2, cy + r * 0.68 * math.sin(mid) - u / 2), t,
+                       font=small, fill=(255, 255, 255), stroke_width=1, stroke_fill=(0, 0, 0))
+            a += sweep
+        return img
+    allv = [v for vals in series.values() for v in vals]
+    ticks = _nice_ticks(min(0.0, min(allv)), max(0.0, max(allv)))
+    lo, hi = ticks[0], ticks[-1]
+    horizontal = kind == "hbar"
+    label_w = max(int(d.textlength(str(lb), font=small)) for lb in labels) + u if horizontal else 0
+    tick_w = max(int(d.textlength(_fmt(t), font=small)) for t in ticks) + u
+    left = pad + (label_w if horizontal else tick_w)
+    bottom = H - pad - (int(u * 2.2) if not horizontal else int(u * 1.8))
+    right = W - pad
+    pw, ph = right - left, bottom - top
+
+    def val_pos(v):                                    # value → pixel along the value axis
+        f = (v - lo) / (hi - lo)
+        return left + f * pw if horizontal else bottom - f * ph
+    for t in ticks:                                    # recessive grid + tick labels
+        p = val_pos(t)
+        if horizontal:
+            d.line((p, top, p, bottom), fill=grid, width=1)
+            tw = d.textlength(_fmt(t), font=small)
+            d.text((p - tw / 2, bottom + u // 2), _fmt(t), font=small, fill=ink2)
+        else:
+            d.line((left, p, right, p), fill=grid, width=1)
+            tw = d.textlength(_fmt(t), font=small)
+            d.text((left - tw - u // 2, p - u * 0.6), _fmt(t), font=small, fill=ink2)
+    n, k = len(labels), len(names)
+    slot = (ph if horizontal else pw) / n
+    zero = val_pos(0)
+    for j, lb in enumerate(labels):                    # category labels
+        c = (top if horizontal else left) + slot * (j + 0.5)
+        text = str(lb)
+        if horizontal:
+            d.text((pad, c - u * 0.6), text, font=small, fill=ink)
+        else:
+            while len(text) > 2 and d.textlength(text, font=small) > slot * 0.95:
+                text = text[:-2] + "…"
+            d.text((c - d.textlength(text, font=small) / 2, bottom + u // 2), text, font=small, fill=ink2)
+    for i, nm in enumerate(names):
+        vals = series[nm]
+        if kind == "line":
+            pts = [(left + slot * (j + 0.5), val_pos(v)) for j, v in enumerate(vals)]
+            if len(pts) > 1:
+                d.line(pts, fill=cols[i % 8], width=max(2, u // 6), joint="curve")
+            rr = max(4, u // 3)
+            for x, y in pts:
+                d.ellipse((x - rr, y - rr, x + rr, y + rr), fill=cols[i % 8], outline=bg, width=2)
+            continue
+        bw = slot * 0.8 / k
+        for j, v in enumerate(vals):
+            a = (top if horizontal else left) + slot * (j + 0.1) + bw * i
+            p = val_pos(v)
+            if horizontal:
+                box = (min(zero, p), a + 1, max(zero, p), a + bw - 1)
+            else:
+                box = (a + 1, min(zero, p), a + bw - 1, max(zero, p))
+            if box[2] - box[0] >= 1 and box[3] - box[1] >= 1:
+                d.rounded_rectangle(box, min(4, int(bw / 4)), fill=cols[i % 8])
+            if n * k <= 16:                            # values on bars only when there's room
+                t = _fmt(v)
+                tw = d.textlength(t, font=small)
+                if horizontal:
+                    d.text((p + 4 if v >= 0 else p - tw - 4, a + bw / 2 - u * 0.6), t, font=small, fill=ink)
+                else:
+                    d.text((a + bw / 2 - tw / 2, p - u * 1.3 if v >= 0 else p + u * 0.3), t, font=small, fill=ink)
+    d.line((left, zero, right, zero) if not horizontal else (zero, top, zero, bottom), fill=ink2, width=1)
+    return img
+
+
+def card(args: dict, cwd: str) -> tuple[str, list]:
+    """A title / social card in one call."""
+    title = str(args.get("title") or args.get("text") or "").strip()
+    if not title:
+        raise ImageError("card needs a title (and optionally subtitle, logo, background, color, preset)")
+    W, H = _canvas_size({"preset": args.get("preset") or ("" if args.get("width") else "og"),
+                         "width": args.get("width"), "height": args.get("height")})
+    bg_arg = args.get("background") or "#0f172a,#1e3a8a"
+    img = _background(bg_arg, (W, H), cwd)
+    photo = _resolve(str(bg_arg), cwd).suffix.lower() in FORMATS
+    if photo:                                          # darken a photo so the text reads
+        shade = _pil().new("RGBA", (W, H), (0, 0, 0, 120))
+        img.alpha_composite(shade)
+    avg = img.convert("RGB").resize((1, 1)).getpixel((0, 0))
+    color = args.get("color") or ("#ffffff" if _is_dark(avg) else "#111111")
+    align = str(args.get("align") or "left").lower().replace("centre", "center")
+    m = int(min(W, H) * 0.08)
+    logo_h = 0
+    if args.get("logo"):
+        logo = _rgba(_open(_resolve(args["logo"], cwd)))
+        lh = int(H * 0.12)
+        logo = logo.resize((max(1, int(logo.width * lh / logo.height)), lh), _pil().LANCZOS)
+        lx = m if align == "left" else (W - logo.width) // 2
+        img.alpha_composite(logo, (lx, m))
+        logo_h = lh + int(m * 0.6)
+    sub = str(args.get("subtitle") or "").strip()
+    avail = H - 2 * m - logo_h
+    bw = W - 2 * m
+    bold = args.get("font") or _bold_font()
+    t_font, _, _, t_bb = _fit(title, bw, int(avail * (0.68 if sub else 1.0)), int(H * 0.16), bold)
+    th = t_bb[3] - t_bb[1]
+    gap = int(m * 0.45) if sub else 0
+    sh = 0
+    if sub:
+        s_bb = _fit(sub, bw, avail - th - gap, max(12, min(int(H * 0.065), int(t_font.size * 0.5))))[3]
+        sh = s_bb[3] - s_bb[1]
+    y = m + logo_h + max(0, (avail - th - gap - sh) // 2)        # the title + subtitle block, centred
+    img = _text(img, {"text": title, "box": [m, y, bw, th + 2], "align": align, "valign": "top", "color": color,
+                      "size": t_font.size, "font": bold})
+    if sub:
+        img = _text(img, {"text": sub, "box": [m, y + th + gap, bw, sh + 2], "align": align, "valign": "top",
+                          "color": color, "size": max(12, min(int(H * 0.065), int(t_font.size * 0.5)))})
+    out = _resolve(args["out"], cwd) if args.get("out") else Path(cwd) / "card.png"
+    _save(img, out)
+    return f"card {W}×{H} ({'logo, ' if logo_h else ''}{'subtitle, ' if sub else ''}{align}) → {_summary(out, img)}", [out]
+
+
+def _bold_font() -> str | None:
+    from PIL import ImageFont
+    for c in ("DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf", "Arial Bold.ttf", "arialbd.ttf",
+              "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+              "/usr/share/fonts/noto/NotoSans-Bold.ttf"):
+        try:
+            ImageFont.truetype(c, 12)
+            return c
+        except OSError:
+            continue
+    return None
+
+
+def help_op(args: dict, cwd: str) -> tuple[str, list]:
+    return (__doc__.split("\n\n", 1)[1].strip() + "\n\npresets: "
+            + ", ".join(f"{k} {w}×{h}" for k, (w, h) in PRESETS.items())), []
+
+
+def generate(args: dict, cwd: str, settings=None) -> tuple[str, list]:
+    from . import imagegen
+    if settings is None:
+        try:
+            from .config import load_config
+            settings = load_config().settings
+        except (SystemExit, ValueError, OSError):
+            settings = None
+    try:
+        return imagegen.generate(args, cwd, settings)
+    except imagegen.GenError as exc:
+        raise ImageError(str(exc)) from None
+
+
 OPS = {"info": info, "edit": edit, "create": create, "combine": combine, "diff": diff, "convert": convert,
-       "gif": gif, "qr": qr, "icons": icons}
+       "gif": gif, "qr": qr, "icons": icons, "chart": chart, "card": card, "generate": generate, "help": help_op}
 
 
-def run(args: dict, cwd: str) -> tuple[str, list, bool]:
+def run(args: dict, cwd: str, settings=None) -> tuple[str, list, bool]:
     """(text, outputs, is_error) for the tool."""
     op = str(args.get("op") or ("edit" if args.get("steps") and args.get("path") else "info")).lower()
     fn = OPS.get(op)
     if fn is None:
         return f"error: op must be one of {', '.join(OPS)}", [], True
     try:
-        text, outputs = fn(args, cwd)
+        text, outputs = fn(args, cwd, settings) if fn is generate else fn(args, cwd)
     except ImageError as exc:
         return f"error: {exc}", [], True
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -778,20 +1242,20 @@ def run(args: dict, cwd: str) -> tuple[str, list, bool]:
 
 
 DESCRIPTION = (
-    "Look at, create and change images locally with Pillow — no vision model and no script needed; the result "
-    "file is shown to the user. op=info (size, EXIF, colours, layout, OCR text) | edit (path + steps → out) | "
-    "create (width, height, background + steps → out) | combine (paths/glob → grid|row|column sheet, labels) | "
-    "diff (path vs other: changed regions boxed) | convert (path(s) → format, max_kb, strip metadata) | "
-    "gif (frames → animation) | qr (text → QR code) | icons (path → favicon + web/ios/android sizes). "
+    "Look at, create and change images locally with Pillow (no vision needed); the result file is shown to the user. "
+    "op=info (size, EXIF, colours, layout, OCR) | edit (path + steps → out) | create (width/height or preset, "
+    "background + steps) | combine (paths/glob → grid|row|column, labels) | diff (path vs other) | convert (→ format, "
+    "max_kb, strip) | gif | qr (text) | icons (favicon + app sizes) | chart (chart=bar|hbar|line|pie, data, title) | "
+    "card (title card: preset, title, subtitle, logo, background) | generate (AI image from prompt, reference to edit; "
+    "aspect, n, provider, model; costs money unless local) | help (all options, presets). "
     "steps: [{do: crop box=[x,y,w,h]|trim|aspect}, {do: resize width/height fit=contain|cover|stretch | scale}, "
-    "{do: rotate degrees}, {do: flip direction}, {do: pad width height color}, "
-    "{do: adjust brightness/contrast/saturation/sharpness/gamma (1=same)}, {do: filter name=blur|sharpen|smooth|"
-    "detail|edges|emboss|contour radius}, grayscale, sepia, invert, {do: replace_color from to tolerance}, "
-    "{do: transparent color}, {do: opacity value}, {do: round_corners radius}, {do: border width color}, "
-    "{do: shadow}, {do: gradient from to direction}, {do: text text at='center'|'top'|'bottom-right'|'x,y' size "
-    "color stroke background}, {do: shape kind=rect|ellipse|line|arrow box|points color fill width}, "
-    "{do: watermark text|image at opacity}, {do: redact box mode=black|blur|pixelate}, {do: paste image at width}]. "
-    "Colours: names, #hex or rgb(). Boxes may use percentages ('10%').")
+    "rotate degrees, flip, pad width height color, adjust brightness/contrast/saturation/sharpness/gamma (1=same), "
+    "filter name=blur|sharpen|smooth|detail|edges|emboss|contour, grayscale, sepia, invert, replace_color from to, "
+    "transparent color, opacity value, round_corners radius, border width color, shadow, gradient from to, "
+    "{do: text text at='center'|'top'|'x,y' size color stroke background align, max_width wraps, box=[x,y,w,h] wraps "
+    "+ shrinks to fit}, shape kind=rect|ellipse|line|arrow box|points color fill, watermark text|image, "
+    "redact box mode=black|blur|pixelate, paste image at width]. Colours: names, #hex, rgb(); background \"#a,#b\" = "
+    "gradient. Boxes may use '10%'.")
 
 
 def tool_def():
@@ -813,15 +1277,23 @@ def tool_def():
         "labels": {"description": "combine: true for file names, or a list of captions",
                    "anyOf": [{"type": "boolean"}, {"type": "array", "items": {"type": "string"}}]},
         "format": {"type": "string", "description": "convert: png, jpg, webp, avif, gif, bmp, tiff, ico, pdf"},
-        "quality": {"type": "integer"}, "max_kb": {"type": "number"},
+        "quality": {"type": ["integer", "string"], "description": "1-100; generate: low|medium|high"}, "max_kb": {"type": "number"},
         "strip": {"type": "boolean", "description": "drop EXIF/GPS metadata"},
         "threshold": {"type": "integer"}, "duration": {"type": "integer"}, "loop": {"type": "integer"},
         "text": {"type": "string"}, "size": {"type": "integer"}, "color": {"type": "string"},
         "set": {"type": "string", "enum": ["web", "ios", "android", "all"]},
+        "preset": {"type": "string", "description": "og, twitter, instagram-square, instagram-story, youtube-thumb, a4…"},
+        "prompt": {"type": "string"}, "aspect": {"type": "string"},
+        "n": {"type": "integer"}, "provider": {"type": "string"}, "model": {"type": "string"},
+        "negative": {"type": "string"},
+        "reference": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+        "chart": {"type": "string", "enum": ["bar", "hbar", "line", "pie"]},
+        "data": {"type": "object", "description": "{label: value} | {labels, values} | {labels, series: {name: values}}"},
+        "title": {"type": "string"}, "subtitle": {"type": "string"}, "logo": {"type": "string"},
     }, "required": ["op"]}
 
     def run_tool(args, ctx):
-        text, outputs, is_error = run(args, ctx.cwd)
+        text, outputs, is_error = run(args, ctx.cwd, getattr(getattr(ctx, "session", None), "settings", None))
         return ToolResult(text=text, is_error=is_error, outputs=outputs)
 
     return ToolDef("image", DESCRIPTION, params, run=run_tool)

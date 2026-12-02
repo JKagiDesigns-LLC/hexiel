@@ -84,6 +84,11 @@ searxng_url = ""            # e.g. http://localhost:8888 when search_backend = "
 # delegate_review = "auto"      # the planner reviews the finished diff and fixes problems: "auto" | "always" | "off"
 # error_reports = "account"     # send hexiel's own errors (scrubbed of paths and secrets) for tracking: "account" (signed in to Hexiel Remote) | "all" (anyone, to the public queue at hexiel.tech/support) | "off"
 # remote_control = "off"        # every open hexiel window connects to remote.hexiel.tech by itself: "auto" | "off" (type /remote-control in a window to connect just that one)
+# image_provider = "auto"     # image op=generate: "auto" (a running ComfyUI, then the first API key set) | "comfyui" | "openai" | "gemini" | "openrouter" | "deepinfra"
+# image_model = ""            # that provider's model id ("" = hexiel's default for it)
+# comfyui_url = "http://127.0.0.1:8188"
+# comfyui_checkpoint = ""     # "" = the first checkpoint ComfyUI lists
+# comfyui_workflow = ""       # your own workflow (ComfyUI "Export (API)" JSON) with {{prompt}} {{negative}} {{seed}} {{width}} {{height}}
 # redact_secrets = "full"       # hide credentials (API keys, tokens, passwords) from the AI: scrubbed out of tool output and typed text before it reaches any model | "off" = send everything as-is
 
 [models.glm-flash]
@@ -247,6 +252,11 @@ class Settings:
     delegate_review: str = "auto"     # after a delegated run the planner model reviews the diff: "auto" (when it is a different model than the worker) | "always" | "off"
     knowledge_auto: str = "auto"      # attach matching passages from the knowledge library to each message, for the topics the project uses: "auto" | "off"
     knowledge_auto_chars: int = 1500  # at most this many characters of passages per message (~350 tokens)
+    image_provider: str = "auto"      # image op=generate: "auto" | "comfyui" | "openai" | "gemini" | "openrouter" | "deepinfra"
+    image_model: str = ""             # model id for image_provider ("" = hexiel's default for that provider, imagegen.DEFAULTS)
+    comfyui_url: str = "http://127.0.0.1:8188"
+    comfyui_checkpoint: str = ""      # "" = the first checkpoint ComfyUI lists
+    comfyui_workflow: str = ""        # path to an API-format workflow JSON with {{prompt}} etc. ("" = the built-in txt2img)
     auto_context: str = "auto"        # a local project brief on a session's first message, and the matching slice of installed programs per message: "auto" | "off"
 
 
@@ -396,5 +406,10 @@ def _settings_from(settings_raw: dict) -> "Settings":
                          if str(settings_raw.get("delegate_review", "auto")).lower() in ("off", "auto", "always") else "auto"),
         knowledge_auto="off" if str(settings_raw.get("knowledge_auto", "auto")).lower() in ("off", "false", "0") else "auto",
         knowledge_auto_chars=max(300, int(settings_raw.get("knowledge_auto_chars", 1500))),
+        image_provider=str(settings_raw.get("image_provider", "auto") or "auto").strip().lower(),
+        image_model=str(settings_raw.get("image_model", "") or ""),
+        comfyui_url=str(settings_raw.get("comfyui_url", "") or "http://127.0.0.1:8188"),
+        comfyui_checkpoint=str(settings_raw.get("comfyui_checkpoint", "") or ""),
+        comfyui_workflow=str(settings_raw.get("comfyui_workflow", "") or ""),
         auto_context="off" if str(settings_raw.get("auto_context", "auto")).lower() in ("off", "false", "0") else "auto",
     )

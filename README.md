@@ -374,6 +374,38 @@ Scanned PDFs — pages with no text layer — are rendered (poppler's `pdftoppm`
 tool opens an HTML file, Markdown file or URL in headless Chromium/Firefox and looks at the result (or describes it
 for text-only models), so "does the page look right?" has an answer.
 
+### Making images
+
+The `image` tool makes and changes pictures on your machine without needing a model that can see: resize, crop,
+add text, combine, compress, QR codes, app icons. It also has ready-made sizes (`og`, `twitter`,
+`instagram-square`, `instagram-story`, `youtube-thumb`, `favicon`, `a4`…), text that wraps and shrinks to fit a box,
+simple bar, line and pie charts from numbers, and a one-call title card for social posts (background, title,
+subtitle, logo). Ask in plain words, for example "make an OG image for this blog post".
+
+It can also **generate images with AI** from a description, or edit one you point at. It uses whichever of these
+you have set up:
+
+| Generator | Setup |
+|---|---|
+| ComfyUI on your own machine (free) | start it; hexiel looks at `http://127.0.0.1:8188` (`comfyui_url` to change) |
+| OpenAI | `hexiel auth set OPENAI_API_KEY` |
+| Google Gemini | `hexiel auth set GEMINI_API_KEY` |
+| OpenRouter | `hexiel auth set OPENROUTER_API_KEY` |
+| DeepInfra | `hexiel auth set DEEPINFRA_API_KEY` |
+
+A running ComfyUI is used first, then the first key found. To choose, set it in `config.toml`:
+
+```toml
+[settings]
+image_provider = "deepinfra"                     # or comfyui, openai, gemini, openrouter; "auto" = as above
+image_model = "black-forest-labs/FLUX-2-pro"     # optional; each generator has a sensible default
+# comfyui_checkpoint = "sd_xl_base_1.0.safetensors"   # default: the first checkpoint ComfyUI lists
+# comfyui_workflow = "~/comfy/my-workflow-api.json"   # your own workflow, with {{prompt}} where the text goes
+```
+
+Cloud generators cost money per image. Each result says which service and model made it, the size and the file it
+wrote. New files never replace existing ones unless you name the file.
+
 ### Teams of agents
 
 `task` hands a job to a helper that works alone. A **team** is 2-6 named helpers working at the same time that talk
@@ -486,7 +518,7 @@ an Intel iGPU at ~12 tokens/s. Hybrid "thinking" models should run with
 `around=` for a few lines) · `write` ·
 `edit` · `glob` · `grep` · `list` · `map` (cached project tree) · `file_info` ·
 `powershell` · `test` (your detected runner) · `container` (docker/podman +
-compose) · `view_image` / `image_edit` · `web_search` / `web_fetch` (no API key
+compose) · `view_image` / `image` (edit, charts, cards, AI generation) · `web_search` / `web_fetch` (no API key
 needed) · `memory` · `todo` · `gitlab_mr` · `skill` · `knowledge_search` / `knowledge_find_docs` / `knowledge_add`
 · `notebook` (Jupyter .ipynb cell edits) · `render` (look at an HTML/Markdown page or URL) · `team` / `team_msg` · desktop toolset: `screenshot` · `clipboard` · `ocr` (auto-loaded when a display is present;
 screenshots attach to the conversation and OCR uses tesseract) — plus any MCP server's tools and any OpenWebUI plugin in `plugins/`.

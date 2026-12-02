@@ -10,7 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # import name -> why it may be missing (each is imported inside try/except and has a fallback)
 OPTIONAL = {"keyring": "OS keychain for API keys (discover.py)", "pyzbar": "barcode reading needs the zbar system library",
-            "qrcode": "fallback only: segno is the core QR library", "aiohttp": "serve extra (the installer adds it)"}
+            "qrcode": "fallback only: segno is the core QR library", "aiohttp": "serve extra (the installer adds it)",
+            "matplotlib": "nicer charts when installed: imagetools falls back to Pillow"}
 # transitive: installed because a declared dependency requires them
 TRANSITIVE = {"rich": "textual", "pygments": "rich", "httpcore": "httpx", "numpy": "see extra"}
 IMPORT_NAMES = {"pillow": "PIL", "pillow-heif": "pillow_heif", "imageio-ffmpeg": "imageio_ffmpeg", "tree-sitter": "tree_sitter",

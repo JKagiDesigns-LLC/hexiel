@@ -48,6 +48,11 @@ FIELDS = [
     {"key": "settings.auto_context", "label": "Project brief", "kind": "choice", "options": ["auto", "off"],
      "help": "attach a locally built project brief (type, entry points, tests, recent commits, open todos) to a "
              "session's first message, and what's installed for what you ask; off = neither"},
+    {"key": "settings.image_provider", "label": "Image generator", "kind": "choice",
+     "options": ["auto", "comfyui", "openai", "gemini", "openrouter", "deepinfra"],
+     "help": "who makes pictures for `image op=generate`: auto = a running local ComfyUI, else the first API key set"},
+    {"key": "settings.image_model", "label": "Image model", "kind": "text",
+     "help": "model id for the image generator; empty = hexiel's default for that provider"},
     {"key": "settings.request_timeout", "label": "Request timeout", "kind": "number",
      "options": [300, 600, 900, 1800, 3600], "help": "seconds per model request"},
     {"key": "settings.auto_resume", "label": "Auto-resume", "kind": "bool",

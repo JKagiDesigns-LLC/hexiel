@@ -210,3 +210,88 @@ def test_session_announces_outputs_before_the_result(tmp_path):
     names = [e[0] for e in events]
     assert "outputs" in names and names.index("outputs") < names.index("tool_result")
     assert s.messages[-1]["outputs"][0].endswith("a-edited.png")
+
+
+# ---------------------------------------------------------------- presets, fitted text, charts, cards
+
+def test_create_with_preset_and_print_dpi(tmp_path):
+    _, outs = run(tmp_path, op="create", preset="instagram-story", out="s.png")
+    assert Image.open(outs[0]).size == (1080, 1920)
+    _, outs = run(tmp_path, op="create", preset="a4", out="a4.png")
+    im = Image.open(outs[0])
+    assert im.size == (2480, 3508) and round(im.info["dpi"][0]) == 300
+    text, _, err = it.run({"op": "create", "preset": "myspace"}, str(tmp_path))
+    assert err and "og 1200×630" in text
+
+
+def test_gradient_background_shorthand(tmp_path):
+    _, outs = run(tmp_path, op="create", width=40, height=100, background="#000000,#ffffff", out="g.png")
+    im = Image.open(outs[0]).convert("RGB")
+    assert im.getpixel((20, 1))[0] < 20 and im.getpixel((20, 98))[0] > 235
+
+
+def _ink_bbox(path, bg=(255, 255, 255)):
+    from PIL import ImageChops
+    im = Image.open(path).convert("RGB")
+    return ImageChops.difference(im, Image.new("RGB", im.size, bg)).getbbox()
+
+
+def test_text_box_wraps_and_shrinks_to_fit(tmp_path):
+    long = "the quick brown fox jumps over the lazy dog " * 4
+    _, outs = run(tmp_path, op="create", width=600, height=400, out="t.png",
+                  steps=[{"do": "text", "text": long, "box": [100, 100, 200, 120], "color": "black", "align": "left"}])
+    l, t, r, b = _ink_bbox(outs[0])
+    assert l >= 99 and t >= 99 and r <= 301 and b <= 221 and (r - l) > 150     # filled the box, never past it
+
+
+def test_text_max_width_wraps(tmp_path):
+    _, outs = run(tmp_path, op="create", width=800, height=400, out="w.png",
+                  steps=[{"do": "text", "text": "one two three four five six seven eight", "size": 40,
+                          "max_width": "30%", "color": "black"}])
+    l, t, r, b = _ink_bbox(outs[0])
+    assert r - l <= 241 and b - t > 100                                         # several lines, each within 240 px
+
+
+@pytest.mark.parametrize("kind", ["bar", "hbar", "line", "pie"])
+def test_chart_pillow(tmp_path, monkeypatch, kind):
+    monkeypatch.setitem(sys.modules, "matplotlib", None)                      # the no-matplotlib path
+    data = {"labels": ["a", "b", "c"], "series": {"x": [1, 4, 2]}} if kind == "pie" else \
+        {"labels": ["a", "b", "c"], "series": {"x": [1, 4, -2], "y": [2, 3, 5]}}
+    text, outs = run(tmp_path, op="chart", chart=kind, data=data, title="T", preset="og")
+    assert Image.open(outs[0]).size == (1200, 630) and "Pillow" in text and outs[0].name == f"chart-{kind}.png"
+
+
+def test_chart_matplotlib(tmp_path):
+    pytest.importorskip("matplotlib")
+    text, outs = run(tmp_path, op="chart", chart="line", data={"Mon": 1, "Tue": 3}, width=640, height=360)
+    assert "matplotlib" in text and Image.open(outs[0]).size == (640, 360)
+
+
+def test_chart_data_errors(tmp_path):
+    for data, msg in (({}, "chart needs data"), ({"labels": ["a"], "values": [1, 2]}, "2 values for 1 labels"),
+                      ({"a": "x"}, "numbers")):
+        text, _, err = it.run({"op": "chart", "data": data}, str(tmp_path))
+        assert err and msg in text
+    text, _, err = it.run({"op": "chart", "chart": "pie", "data": {"a": -1, "b": 2}}, str(tmp_path))
+    assert err and "non-negative" in text
+
+
+def test_card_with_logo_and_subtitle(tmp_path):
+    logo = make(tmp_path, "logo.png", size=(50, 50), color="orange")
+    text, outs = run(tmp_path, op="card", title="Release 2.0 is out", subtitle="faster, smaller", logo=str(logo))
+    im = Image.open(outs[0]).convert("RGB")
+    assert im.size == (1200, 630) and "logo" in text and "subtitle" in text
+    assert im.getpixel((int(1200 * 0.08) + 5, int(630 * 0.08) + 5))[0] > 200   # the orange logo, top-left
+    text, _, err = it.run({"op": "card"}, str(tmp_path))
+    assert err and "title" in text
+
+
+def test_help_lists_ops_and_presets(tmp_path):
+    text, outs = run(tmp_path, op="help")
+    assert "generate" in text and "chart" in text and "youtube-thumb 1280×720" in text and outs == []
+
+
+def test_tool_description_stays_compact():
+    import json
+    size = len(it.DESCRIPTION) + len(json.dumps(it.tool_def().parameters))
+    assert size < 4000, size                                                   # sent with every request

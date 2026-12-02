@@ -56,6 +56,11 @@ search_backend = "duckduckgo"   # "duckduckgo" (no key) or "searxng"
 searxng_url = ""            # e.g. http://localhost:8888 when search_backend = "searxng"
 # cloud_cooldown_minutes = 60  # a cloud account that can't answer (rejected key, no credits, monthly limit, budget stop) is skipped this long — /accounts
 
+# video_provider = "auto"     # AI clips (video op=generate): "deepinfra" | "gemini" | "auto" (first with a key)
+# video_model = ""            # e.g. "Lightricks/LTX-2.3-Fast", "google/veo-3.1-fast", "gemini-omni-1.2-flash"
+# tts = "auto"                # voice-over in made videos: auto (local piper/say/espeak) | openai | deepinfra | none
+# tts_voice = ""              # e.g. a piper voice name, "marin" (openai), "af_bella" (deepinfra Kokoro)
+
 # compact_profile = "anthropic-sonnet"   # who writes compaction summaries: a fast cloud model takes seconds, a slow local one many minutes
 
 # Per-tool models: a small, fast model reads big outputs for the main one (digest_min_chars is the size that triggers it).
@@ -248,6 +253,10 @@ class Settings:
     knowledge_auto: str = "auto"      # attach matching passages from the knowledge library to each message, for the topics the project uses: "auto" | "off"
     knowledge_auto_chars: int = 1500  # at most this many characters of passages per message (~350 tokens)
     auto_context: str = "auto"        # a local project brief on a session's first message, and the matching slice of installed programs per message: "auto" | "off"
+    video_provider: str = "auto"      # video op=generate: "auto" (first provider with a key) | "deepinfra" | "gemini"
+    video_model: str = ""             # video op=generate model ("" = the provider's default, see videogen.MODELS)
+    tts: str = "auto"                 # voice-over for video op=create: auto (local) | piper | espeak | say | sapi | pyttsx3 | openai | deepinfra
+    tts_voice: str = ""               # that engine's voice: a piper .onnx path or name, an espeak language, an OpenAI/Kokoro voice
 
 
 @dataclass
@@ -397,4 +406,8 @@ def _settings_from(settings_raw: dict) -> "Settings":
         knowledge_auto="off" if str(settings_raw.get("knowledge_auto", "auto")).lower() in ("off", "false", "0") else "auto",
         knowledge_auto_chars=max(300, int(settings_raw.get("knowledge_auto_chars", 1500))),
         auto_context="off" if str(settings_raw.get("auto_context", "auto")).lower() in ("off", "false", "0") else "auto",
+        video_provider=str(settings_raw.get("video_provider", "auto") or "auto").lower(),
+        video_model=str(settings_raw.get("video_model", "")),
+        tts=str(settings_raw.get("tts", "auto") or "auto"),
+        tts_voice=str(settings_raw.get("tts_voice", "")),
     )

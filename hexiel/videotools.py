@@ -477,18 +477,31 @@ def frames(args: dict, cwd: str) -> tuple[str, list]:
     return f"{len(made)} frames (one every {every:g} s) in {folder.name}/", made[:12]
 
 
+def create(args: dict, cwd: str, progress=None) -> tuple[str, list]:
+    from . import videomake
+    if not args.get("scenes"):
+        return videomake.HELP, []                       # the scene format, on demand (kept out of DESCRIPTION)
+    return videomake.create(args, cwd, progress)
+
+
+def generate(args: dict, cwd: str, progress=None) -> tuple[str, list]:
+    from . import videogen
+    return videogen.generate(args, cwd, progress)
+
+
 OPS = {"info": info, "trim": trim, "join": join, "convert": convert, "compress": compress, "edit": edit,
-       "audio": audio, "gif": gif, "slideshow": slideshow, "frames": frames}
+       "audio": audio, "gif": gif, "slideshow": slideshow, "frames": frames, "create": create, "generate": generate}
+_PROGRESS_OPS = {"create", "generate"}
 
 
-def run(args: dict, cwd: str) -> tuple[str, list, bool]:
-    """(text, outputs, is_error) for the tool."""
+def run(args: dict, cwd: str, progress=None) -> tuple[str, list, bool]:
+    """(text, outputs, is_error) for the tool. progress(str) hears about long renders (create, generate)."""
     op = str(args.get("op") or "info").lower()
     fn = OPS.get(op)
     if fn is None:
         return f"error: op must be one of {', '.join(OPS)}", [], True
     try:
-        text, outputs = fn(args, cwd)
+        text, outputs = fn(args, cwd, progress) if op in _PROGRESS_OPS else fn(args, cwd)
     except VideoError as exc:
         return f"error: {exc}", [], True
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -503,7 +516,9 @@ DESCRIPTION = (
     "compress (max_mb aims for a file size, or width) | edit (steps: resize, crop, rotate, flip, speed factor, fade, "
     "mute, volume, grayscale, text, subtitles file) | audio (mode=extract|normalize|replace track) | "
     "gif (path, start, end, width, fps) | slideshow (images → video, seconds each, optional track) | "
-    "frames (mode=poster|every|sheet, at, every). Times are seconds, 1:30 or 00:01:30.5.")
+    "frames (mode=poster|every|sheet, at, every) | create (scenes → finished video: pictures, clips, titles, captions, "
+    "voice-over, music; no scenes → how) | generate (paid AI clip from prompt, asks first; no prompt → models). "
+    "Times are seconds, 1:30 or 00:01:30.5.")
 
 
 def tool_def():
@@ -521,10 +536,37 @@ def tool_def():
         "steps": {"type": "array", "items": step},
         "mode": {"type": "string"}, "track": {"type": "string"}, "seconds": {"type": "number"},
         "at": {"type": ["string", "number"]}, "every": {"type": "number"},
+        "scenes": {"type": "array", "items": {"type": "object"}}, "preset": {"type": "string"},
+        "music": {"type": "string"}, "voice": {"type": "string"},
+        "prompt": {"type": "string"}, "image": {"type": "string"}, "aspect": {"type": "string"},
     }, "required": ["op"]}
 
     def run_tool(args, ctx):
-        text, outputs, is_error = run(args, ctx.cwd)
+        text, outputs, is_error = run(args, ctx.cwd, _progress(ctx))
         return ToolResult(text=text, is_error=is_error, outputs=outputs)
 
-    return ToolDef("video", DESCRIPTION, params, run=run_tool)
+    def costly(args, ctx):
+        from . import videogen
+        return videogen.costly(args, getattr(ctx, "cwd", None) or ".")
+
+    return ToolDef("video", DESCRIPTION, params, run=run_tool, costly=costly)
+
+
+def _progress(ctx, first: float = 8.0, every: float = 30.0):
+    """A progress callback that shows a note in the chat now and then (not on every step) during long renders."""
+    import time
+    session = getattr(ctx, "session", None)
+    if session is None:
+        return None
+    started = time.time()
+    last = [0.0]
+
+    def tell(msg: str) -> None:
+        now = time.time() - started
+        if now >= first and now - last[0] >= every:
+            last[0] = now
+            try:
+                session.on_event("note", f"🎬 video: {msg} ({int(now)} s so far)")
+            except Exception:  # noqa: BLE001 - progress is a bonus
+                pass
+    return tell

@@ -617,6 +617,17 @@ def _read_delta(old: str, new: str):
                            f"changes are shown — line numbers are in the @@ headers. Read with a different offset "
                            f"for a fresh full copy.\n{body}")
 
+
+def _spends(tool, args: dict, ctx) -> str:
+    """What a call would spend money on (ToolDef.costly), or ''. A failing check asks rather than spends."""
+    check = getattr(tool, "costly", None)
+    if not check or tool.readonly:
+        return ""
+    try:
+        return str(check(args, ctx) or "")
+    except Exception:  # noqa: BLE001
+        return f"{tool.name} may spend money"
+
 class Session:
     def __init__(self, model_config: ModelConfig, settings: Settings, cwd: str,
                  tools: list, system_prompt: str, on_event: Callable = None,
@@ -1731,6 +1742,12 @@ class Session:
                 guarded = needs_ask = True
                 self.on_event("note", f"🔒 this would run {what} — asking first "
                                       "(auto-approve is set to everything except commits)")
+        spends = _spends(tool, args, getattr(self, "_tool_ctx", None))
+        if spends:
+            # paid cloud work (AI video generation) asks every time, in auto mode and past allow rules too;
+            # guarded, so an "always" answer is not turned into a rule
+            guarded = needs_ask = True
+            self.on_event("note", f"💳 {spends} — asking first")
         return tool, rule, needs_ask, guarded, None
 
     def _parallel_safe(self, calls: list[dict]) -> bool:
@@ -1747,7 +1764,7 @@ class Session:
             if [k for k in (tool.parameters or {}).get("required", []) if args.get(k) is None]:
                 continue                       # answered by the checks alone
             rule = permissions.decide(self.rules, tool.name, args, self.cwd)
-            if rule == "ask":
+            if rule == "ask" or _spends(tool, args, getattr(self, "_tool_ctx", None)):
                 return False                   # this one needs the main thread
             if tool.readonly:
                 continue

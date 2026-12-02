@@ -117,6 +117,24 @@ def pick_provider(arg: str, settings=None) -> str:
     raise GenError(setup_help(settings))
 
 
+
+def costly(args: dict, settings=None) -> str:
+    """'' unless this call spends money (a cloud image model); then what it would buy, for the approval prompt.
+    Local ComfyUI is free and never asks. Never raises: a provider that can't be picked fails on its own, unpaid."""
+    if str(args.get("op") or "").lower() != "generate" or not args.get("prompt"):
+        return ""
+    try:
+        prov = pick_provider(args.get("provider") or "", settings)
+    except GenError:
+        return ""
+    except Exception:  # noqa: BLE001 - when in doubt, ask
+        return "AI image generation (paid)"
+    if prov == "comfyui":
+        return ""
+    model = args.get("model") or _setting(settings, "image_model", "") or DEFAULTS[prov].get("model", "")
+    n = args.get("n") or 1
+    return f"AI image generation (paid): {NAMES.get(prov, prov)} {model}, {n} image{'s' if str(n) != '1' else ''}"
+
 # ---------------------------------------------------------------- HTTP
 
 def _client(settings) -> httpx.Client:

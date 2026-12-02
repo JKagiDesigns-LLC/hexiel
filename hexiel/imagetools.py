@@ -1296,4 +1296,10 @@ def tool_def():
         text, outputs, is_error = run(args, ctx.cwd, getattr(getattr(ctx, "session", None), "settings", None))
         return ToolResult(text=text, is_error=is_error, outputs=outputs)
 
-    return ToolDef("image", DESCRIPTION, params, run=run_tool)
+    def costly(args, ctx):
+        from . import imagegen
+        if str(args.get("op") or "").lower() != "generate":
+            return ""
+        return imagegen.costly(args, getattr(getattr(ctx, "session", None), "settings", None))
+
+    return ToolDef("image", DESCRIPTION, params, run=run_tool, costly=costly)

@@ -34,6 +34,7 @@ class ToolDef:
     readonly: bool = False    # readonly tools never need approval
     always_ok: bool = False   # housekeeping tools (todo bookkeeping) never need approval
     run: object = None        # callable(args: dict, ctx: ToolContext) -> ToolResult
+    costly: object = None     # callable(args, ctx) -> "" or what the call would spend money on: it always asks first
 
 
 @dataclass

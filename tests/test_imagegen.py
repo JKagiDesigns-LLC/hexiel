@@ -329,3 +329,23 @@ def test_settings_parse_image_fields():
                         "comfyui_url": "http://box:8188"})
     assert (s.image_provider, s.image_model, s.comfyui_url) == ("deepinfra", "black-forest-labs/FLUX-2-pro", "http://box:8188")
     assert _settings_from({}).image_provider == "auto"
+
+
+def test_paid_generation_asks_first_but_local_comfyui_and_other_ops_do_not(monkeypatch):
+    monkeypatch.setenv("DEEPINFRA_API_KEY", SECRET)
+    s = settings()
+    note = ig.costly({"op": "generate", "prompt": "a lamp"}, s)
+    assert note.startswith("AI image generation (paid): DeepInfra") or "deepinfra" in note.lower()
+    assert "FLUX-2-pro" in note and SECRET not in note
+    assert ig.costly({"op": "generate", "prompt": "a lamp", "model": "black-forest-labs/FLUX-1-schnell", "n": 2},
+                     s).endswith("FLUX-1-schnell, 2 images")
+    assert ig.costly({"op": "create", "prompt": "x"}, s) == ""
+    monkeypatch.setattr(ig, "_comfy_up", lambda url: True)
+    assert ig.costly({"op": "generate", "prompt": "a lamp"}, s) == ""        # local ComfyUI is free
+    tool = it.tool_def()
+    ctx = SimpleNamespace(session=SimpleNamespace(settings=s), cwd=".")
+    assert tool.costly({"op": "edit"}, ctx) == ""
+
+
+def test_nothing_set_up_is_not_costly():
+    assert ig.costly({"op": "generate", "prompt": "a lamp"}, settings()) == ""   # fails unpaid with setup help

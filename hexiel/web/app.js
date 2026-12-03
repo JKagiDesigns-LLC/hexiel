@@ -550,7 +550,8 @@ function applyStatus(status) {
       ? " · AUTO-APPROVE ALL"
       : status.auto_mode === "except-commits"
         ? " · auto-approve (asks before commits)"
-        : "");
+        : "") +
+    (status.agent_mode === "solo" ? " · solo" : status.agent_mode ? " · lead + subagents" : "");
   $("#ctx-label").textContent = label;
   $("#ctx-label").title = label; // hover/long-press reads the whole string
   $("#todo-badge").textContent = status.todo || "";

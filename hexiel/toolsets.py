@@ -161,6 +161,8 @@ def install(session, settings) -> None:
         group = str(args.get("group", "")).strip().lower()
         if group not in GROUPS:
             return text_result("unknown group — available: " + ", ".join(GROUPS), True)
+        from . import orchestrate
+        orchestrate.note_group_loaded(session, group)          # the lead asked for it: offer it to the lead too
         if group in session.loaded_toolsets:
             return text_result(f"'{group}' tools are already loaded")
         return text_result(f"loaded {group} tools: {load(session, group)} — use them from now on")

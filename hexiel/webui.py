@@ -74,6 +74,7 @@ def status_state(session: Session) -> dict:
                     "compact_at_pct": int(100 * session.model_config.compact_share(session.settings.compact_threshold))},
         "auto_approve": session.auto_approve,
         "auto_mode": approve_mode(session.auto_approve, session.guard_commits),
+        "agent_mode": getattr(session, "agent_mode", "solo"),
         "busy": bool(session.busy_probe()) if getattr(session, "busy_probe", None) else False,
         "todo": todo_mod.summary_line(session.cwd) or None,
         # end times, not "time left": every view counts down on its own clock and stays in step
@@ -694,6 +695,7 @@ def make_app(session: Session, driver=None) -> web.Application:
             except Exception:  # noqa: BLE001
                 healer = build_session(str(ws.path), None)
             healer.model_config = session.model_config
+            healer.agent_mode = "solo"         # the heal review reads its workspace diff: no worktree branches
             healer.auto_approve = session.auto_approve
             healer.guard_commits = session.guard_commits
             healer.on_event = state.on_event
@@ -749,6 +751,9 @@ def make_app(session: Session, driver=None) -> web.Application:
             return ("↶ " + "\n".join(restored)) if restored else "nothing to undo"
         if cmd in ("delegate", "solo", "cloud"):
             return "prompt:" + text           # the session parses the prefix
+        if cmd == "mode":
+            from . import orchestrate
+            return orchestrate.set_mode(session, arg)
         if cmd == "plan":
             session.plan_mode = not session.plan_mode
             session.review_hold = False

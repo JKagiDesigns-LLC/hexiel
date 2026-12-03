@@ -977,6 +977,7 @@ class StatusLine(Static):
                 (f"[{FAINT}]ctrl+b[/] [{MUTED}]sidebar[/]", "ctrl+b sidebar"),
                 (f"[{FAINT}]/[/] [{MUTED}]commands[/]", "/ commands"),
                 (mode, "mode"),
+                (f"[{MUTED}]{getattr(session, 'agent_mode', 'solo')}[/]", getattr(session, "agent_mode", "solo")),
                 (f"[{MUTED}]ctx {pct}%[/]", f"ctx {pct}%"),
             ]
             width = max(self.size.width - 4, 20) if self.size.width else 200
@@ -1119,6 +1120,7 @@ class Sidebar(Vertical):
             "",
             f"[{FAINT}]SESSION[/]",
             mode,
+            f"[{MUTED}]{'lead + subagents' if getattr(session, 'agent_mode', '') == 'orchestrate' else 'solo agent'}[/]",
         ]
         if todo_line:
             rows.append(f"[{MUTED}]{fit(todo_line, inner)}[/]")
@@ -2092,7 +2094,7 @@ class HexielTUI(App):
             "wt": self.cmd_wt,
             "config": self.cmd_config, "update": self.cmd_update, "mcp": self.cmd_mcp,
             "prompt": self.cmd_prompt, "context": self.cmd_context,
-            "plan": self.cmd_plan, "permissions": self.cmd_permissions,
+            "plan": self.cmd_plan, "mode": self.cmd_mode, "permissions": self.cmd_permissions,
             "undo": self.cmd_undo, "usage": self.cmd_usage, "spend": self.cmd_spend, "accounts": self.cmd_accounts, "toolmodels": self.cmd_toolmodels, "jobs": self.cmd_jobs, "knowledge": self.cmd_knowledge, "doctor": self.cmd_doctor, "import": self.cmd_import, "inbox": self.cmd_inbox, "team": self.cmd_team, "marketplace": self.cmd_marketplace,
             "model": self.cmd_model, "models": self.cmd_models, "auto": self.cmd_auto,
             "memory": self.cmd_memory, "skills": self.cmd_skills,
@@ -2616,6 +2618,11 @@ class HexielTUI(App):
         else:
             self.add_note("🔨 build mode — hexiel can make changes again (Shift+Tab or /plan for plan mode)")
         self.session.review_hold = False
+        self._refresh_status()
+
+    def cmd_mode(self, arg: str) -> None:
+        from . import orchestrate
+        self.add_note(orchestrate.set_mode(self.session, arg))
         self._refresh_status()
 
     def cmd_permissions(self, arg: str) -> None:
@@ -3276,6 +3283,7 @@ class HexielTUI(App):
             healer = build_session(str(ws.path), original.model_config.name)
         except Exception:  # noqa: BLE001 - on-the-fly profile: fall back to defaults
             healer = build_session(str(ws.path), None)
+        healer.agent_mode = "solo"             # the heal review reads its workspace diff: no worktree branches
         healer.model_config = original.model_config
         healer.auto_approve = original.auto_approve
         healer.guard_commits = original.guard_commits

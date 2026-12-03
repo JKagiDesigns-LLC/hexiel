@@ -63,6 +63,9 @@ FIELDS = [
      "options": [15, 30, 60, 120, 240],
      "help": "minutes a cloud account that can't answer (rejected key, no credits, monthly limit, budget stop) is "
              "skipped by every model chain before hexiel tries it again; /accounts shows them, /accounts recheck retries now"},
+    {"key": "settings.agent_mode", "label": "Agent mode", "kind": "choice", "options": ["orchestrate", "solo"],
+     "help": "orchestrate = the main model plans and hands jobs (explore, edit, run, research, media) to subagents "
+             "on cheaper models; solo = it does everything itself. /mode switches this chat"},
     {"key": "settings.subagent_profile", "label": "Subagent model", "kind": "choice",
      "help": "profile for `task` subagents — e.g. a cheaper or local model; empty = current model"},
     {"key": "settings.planner_profile", "label": "Planner model", "kind": "choice",
@@ -261,6 +264,9 @@ def apply(session, key: str, value, scope: str) -> str:
     elif key.startswith("model."):
         session.model_config = dataclasses.replace(session.model_config,
                                                    **{key.split(".", 1)[1]: value})
+    elif key == "settings.agent_mode":
+        from . import orchestrate
+        orchestrate.set_mode(session, value)
     elif key == "settings.auto_approve":
         set_auto_mode(session, value)
         if scope == "session":

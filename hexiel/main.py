@@ -121,24 +121,20 @@ def build_session(cwd: str, model_name: str | None, resumed: dict | None = None,
     toolsets.install(session, config.settings)
     if mcp_deferred:
         mcp_client.install_search(session, mcp_deferred)
+    from . import orchestrate
     session.tools.append(ToolDef(
-        "task", "Delegate a self-contained investigation (e.g. 'find where X is configured and how "
-        "it is used', 'research Y on the web') to a subagent with its own context and read-only "
-        "tools, or mode=\"write\" for a full implementation job: write clones its own git worktree, "
-        "gets every tool, runs/commits there autonomously (approval-free inside the box) and only "
-        "its final answer is returned — use task for searches that would otherwise flood this "
-        "conversation with file contents, and fan out several in one reply to run them in parallel.",
+        "task", "Hand a job to a subagent with its own context; only its compact answer comes back. "
+        "Several task calls in one reply run in parallel. Roles: "
+        + "; ".join(f"{r.name} ({r.blurb})" for r in orchestrate.ROLES.values())
+        + ". Without a role: mode research (read-only) or write (implements and commits in its own git worktree).",
         {"type": "object", "properties": {
             "description": {"type": "string", "description": "3-6 word label"},
-            "prompt": {"type": "string", "description": "the full task, with everything it needs"},
-            "mode": {"type": "string", "enum": ["research", "write"],
-                     "description": "research (default): read-only helper, the answer only. write: the "
-                                    "helper implements, tests and commits inside its own git worktree; "
-                                    "the answer reports the branch and the merge command"},
+            "prompt": {"type": "string", "description": "the whole job: goal, known paths/facts, constraints, "
+                                                        "what to return (it cannot see this chat)"},
+            "role": {"type": "string", "enum": orchestrate.role_names()},
+            "mode": {"type": "string", "enum": ["research", "write"]},
             "worktree": {"type": "boolean",
-                         "description": "run in its own git worktree (safe alongside other runs; "
-                                        "the answer reports the path and merge hint) — write mode "
-                                        "always gets one, named after the description unless given"}},
+                         "description": "own git worktree (edit/write: default true; false = edit this tree)"}},
         "required": ["prompt"]},
         readonly=True, run=lambda args, ctx: session.run_subagent(args)))
     session.tools.append(ToolDef(

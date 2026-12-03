@@ -344,6 +344,39 @@ SUBAGENT_WRITE = (
     "then reply with a concise summary: what changed and why, test evidence (commands + results), "
     "and anything uncertain or left undone. Do not ask questions back; nobody can answer them.")
 
+def _subagent_mode(args: dict, role) -> str:
+    """research (read-only), write (its own git worktree) or inplace (this tree, this chat's approvals)."""
+    if role is not None:
+        if role.readonly:
+            return "research"
+        off = args.get("worktree") is False or str(args.get("worktree", "")).strip().lower() in ("false", "no", "0")
+        return "write" if role.box and not off else "inplace"
+    mode = str(args.get("mode") or "research").strip().lower()
+    if mode not in ("research", "write"):
+        mode = ("write" if mode in ("worktree", "w", "1", "true", "yes") else "research")
+    return mode
+
+
+def _role_system(role, mode: str, cwd: str) -> str:
+    """A role's system prompt, plus where it works; an editing role also follows the project's instructions."""
+    text = role.prompt
+    if mode == "write":
+        text += ("\n\nYou work inside your own git worktree: every file you write lands there. When the change "
+                 "works, commit it on the current branch with a clear conventional message (one commit, clean tree).")
+    elif not role.readonly:
+        text += "\n\nYou work directly in the user's working tree. Do not commit; leave the changes for the lead."
+    if role.name == "edit":
+        from .prompt import _project_docs
+        docs = _project_docs(cwd)
+        if docs:
+            text += "\n\n# Project context\n\n" + docs[:8000]
+    return text
+
+
+STEP_GRACE = 3                # tool calls a subagent may still make after its budget note before it is stopped
+STEP_BUDGET_NOTE = ("[system] Your tool-call budget for this task is used up. Do not call more tools: reply now "
+                    "with your final answer from what you have found, and say what is left undone.")
+
 FILE_TOOLS = {"write", "edit", "image", "video"}      # snapshotted before they run (/undo)
 
 
@@ -659,6 +692,8 @@ class Session:
         self.review_hold = False        # the user asked to review the plan first: no changes, no keep-going nudges
         self.plan_mode = False          # read-only planning: no writes/commands run
         self.loaded_toolsets: set = set()   # optional tool groups in use (toolsets.py)
+        self.agent_mode = getattr(settings, "agent_mode", "orchestrate")   # lead + subagents, or solo (orchestrate.py)
+        self.max_steps = 0                  # a subagent's tool-call budget per turn (0 = none)
         self.checkpoints: list[list] = []   # per turn: [(path, original bytes | None)] for /undo
         self.timers: list[dict] = []        # countdowns for long waits (timers.py), shown in every view
         from . import testrun as testrun_mod
@@ -949,11 +984,9 @@ class Session:
         from .llm import est_tokens
         def est(text) -> int:
             return est_tokens(text if isinstance(text, str) else json.dumps(text))
-        out = {"system": est(self.system_prompt), "tools": 0, "messages": {}}
+        out = {"system": est(self.request_system()), "tools": 0, "messages": {}}
         try:
-            out["tools"] = sum(est({"name": t.name, "description": t.description,
-                                    "parameters": t.parameters})
-                               for t in self._tool_defs())
+            out["tools"] = sum(est(d) for d in self._tool_defs())      # the definitions actually sent
         except Exception:            # noqa: BLE001 - metering is a bonus, never a blocker
             out["tools"] = 0
         for m in self.messages:
@@ -1098,6 +1131,16 @@ class Session:
                     if n := masking.mask_in_place(self.messages, keep=getattr(self.settings, "mask_keep", masking.KEEP)):
                         self.on_event("note", f"trimmed {n} old tool result(s) from the context (mask_old_results)")
                 tool_defs = self._tool_defs()        # load_tools may have added a group
+                if self.max_steps and turn["tools"] >= self.max_steps:
+                    if turn["tools"] >= self.max_steps + STEP_GRACE:
+                        self.on_event("turn_end", {"error": f"stopped after {turn['tools']} tool calls (step budget)",
+                                                   "kind": "step_budget"})
+                        return
+                    if not turn.get("budget_said"):
+                        turn["budget_said"] = True
+                        self.messages.append({"role": "user", "content": STEP_BUDGET_NOTE})
+                    if self.model_config.provider != "anthropic":   # Anthropic needs tools defined once used
+                        tool_defs = []                # a subagent out of steps answers with what it has
                 self.on_event("request", self.tokens_now())
                 assistant = self._stream_assistant(provider, tool_defs)
                 if _is_empty_reply(assistant) and not getattr(self, "_provider_error", None) \
@@ -1257,6 +1300,8 @@ class Session:
         """Track multi-step requests and keep the checkpoint fresh — in Python,
         so it costs no tokens. Skipped when the model manages todo itself."""
         turn["tools"] += 1
+        if self.parent_id:
+            return          # a subagent never touches the chat's todo checkpoint
         if call.get("name") == "todo":
             turn["used_todo"] = True
             self.__dict__["_todo_used"] = True
@@ -1574,7 +1619,17 @@ class Session:
         from . import digest
         absent = self._absent_tools()
         return digest.add_full_param([{"name": t.name, "description": t.description, "parameters": t.parameters}
-                                      for t in self.tools if t.name not in absent], self.settings)
+                                      for t in self.offered_tools() if t.name not in absent], self.settings)
+
+    def offered_tools(self) -> list:
+        """The tools the model is offered: all of them, or the lead's small set in orchestrate mode."""
+        from . import orchestrate
+        return orchestrate.lead_tools(self, self.tools) if orchestrate.is_on(self) else self.tools
+
+    def request_system(self) -> str:
+        """The system prompt as sent: orchestrate mode adds the lead's rules (switchable mid-chat with /mode)."""
+        from . import orchestrate
+        return orchestrate.system_prompt(self, self.system_prompt)
 
     def _absent_tools(self) -> set:
         """Tools whose program isn't on this machine: their definitions are not sent (fewer tokens, and the model
@@ -1607,7 +1662,7 @@ class Session:
         slot = modelbusy.enter(self.model_config, lambda t: self.on_event("note", t),
                                 self.parent_id or self.id)
         try:
-            stream = provider.stream(self.messages, self.system_prompt, tool_defs,
+            stream = provider.stream(self.messages, self.request_system(), tool_defs,
                                      model=self.model_config.model,
                                      max_output_tokens=self.model_config.max_output_tokens,
                                      extra_body=self.model_config.extra_body,
@@ -1934,106 +1989,89 @@ class Session:
         answer comes back into this conversation. Research mode (the default) is read-only;
         write mode gets the full toolkit inside a mandatory git worktree (created on the spot
         when none is named) and approves its own steps — the tree is ephemeral and merged
-        deliberately, so parallel write fan-out stays safe on one repo."""
-        from .config import load_config
+        deliberately, so parallel write fan-out stays safe on one repo. A `role` (orchestrate.py:
+        explore, edit, run, research, media) picks a focused toolset, prompt, budget and model;
+        run/media (and edit with worktree=false) work in this tree with this chat's approvals."""
+        from . import orchestrate
         prompt = str(args.get("prompt", "")).strip()
         if not prompt:
             return ToolResult(text="error: prompt is required", is_error=True)
-        mode = str(args.get("mode") or "research").strip().lower()
-        if mode not in ("research", "write"):
-            mode = ("write" if mode in ("worktree", "w", "1", "true", "yes") else "research")
-        model = self.model_config
-        name = getattr(self.settings, "subagent_profile", "")
-        if name:
-            try:
-                model = load_config().model(name)
-            except (KeyError, SystemExit):
-                pass
-        nested = ("task", "team")                       # helpers never start helpers of their own
-        tools = [t for t in self.tools if t.name not in nested] if mode == "write" \
-            else [t for t in self.tools if t.readonly and t.name not in nested]
+        role = orchestrate.get_role(args)
+        if args.get("role") and role is None:
+            return ToolResult(text=f"error: unknown role {args.get('role')!r} — use one of: "
+                                   + ", ".join(orchestrate.role_names()), is_error=True)
+        mode = _subagent_mode(args, role)
+        if mode != "research" and (self.plan_mode or self.review_hold):
+            return ToolResult(text="error: plan mode is on — only read-only subagents (explore, research) run now; "
+                                   "put the change in the plan instead", is_error=True)
+        label = str(args.get("description", "")).strip()[:60] or (role.name if role else "subagent")
+        slots = orchestrate.slots(self)
+        if not slots.acquire(blocking=False):
+            self.on_event("note", f"… {label}: waiting for a free subagent slot "
+                                  f"(max_subagents = {getattr(self.settings, 'max_subagents', 4)})")
+            while not slots.acquire(timeout=0.5):
+                if self._stop.is_set():
+                    return ToolResult(text="error: cancelled by the user before the subagent started", is_error=True)
+        try:
+            return self._run_helper(args, prompt, role, mode, label, extra_tools, on_helper)
+        finally:
+            slots.release()
+
+    def _subagent_model(self, role) -> ModelConfig:
+        """The role's profile, else subagent_profile, else this chat's model (an unknown name is said, not fatal)."""
+        from . import orchestrate
+        from .config import load_config
+        name = orchestrate.profile_for(self.settings, role.name if role else "")
+        if not name:
+            return self.model_config
+        try:
+            return load_config().model(name)
+        except (KeyError, SystemExit, ValueError):
+            self.on_event("note", f"↳ subagent profile {name!r} is not in your [models.*] — using {self.model_config.name}")
+            return self.model_config
+
+    def _run_helper(self, args: dict, prompt: str, role, mode: str, label: str, extra_tools, on_helper) -> "ToolResult":
+        from . import orchestrate
         from . import findings as findings_mod
+        model = self._subagent_model(role)
+        if role is not None:
+            tools = orchestrate.role_tools(role, self.tools)
+            system = _role_system(role, mode, self.cwd)
+        else:
+            tools = [t for t in self.tools if t.name not in orchestrate.HELPER_EXCLUDE
+                     and (mode == "write" or t.readonly)]
+            system = SUBAGENT_WRITE if mode == "write" else SUBAGENT_SYSTEM
         board = self.findings
         if board is None:
             board = self.findings = findings_mod.Findings()
-        label = str(args.get("description", "")).strip()[:60] or "subagent"
         tools = tools + list(extra_tools) + findings_mod.tools_for(board, label)
-        helper = Session(model, self.settings, self.cwd, tools,
-                         SUBAGENT_WRITE if mode == "write" else SUBAGENT_SYSTEM)
+        helper = Session(model, self.settings, self.cwd, tools, system)
         helper.bind_tool_ctx(self.tool_ctx)
         helper.parent_id = self.parent_id or self.id    # hooks and the model-busy check see a helper of THIS chat
+        helper.agent_mode = "solo"
         helper.hooks = self.hooks
-        helper.rules = self.rules
+        helper.rules = self.rules                      # this chat's allow/ask/deny rules hold inside the helper too
         helper.findings = board                        # one board for the whole tree of helpers
-        wt_note = ""
-        want_wt = args.get("worktree")                 # true = its own ephemeral worktree; "name" = a named one
-        write_auto = mode == "write" and not want_wt   # a write agent without a box: make one up front
-        if write_auto:
-            want_wt = re.sub(r"[^a-zA-Z0-9-]+", "-", label)[:24].strip("-") or ""
-        if want_wt:
-            from . import worktree as wt_mod
-            try:
-                w = None
-                if isinstance(want_wt, str) and want_wt not in ("1", "true", "yes"):
-                    # an explicit request may abbreviate (find matches prefixes); an auto-derived
-                    # write box must adopt an EXACT name only — a prefix match would land its
-                    # commits on someone else's branch
-                    w = wt_mod.find(self.cwd, want_wt) if not write_auto \
-                        else next((c for c in wt_mod.list_worktrees(self.cwd)[1:]
-                                   if c.path.name == wt_mod.slug(want_wt)), None)
-                if w is not None:
-                    wt_cwd, fresh = str(w.path), False
-                else:
-                    name = want_wt if isinstance(want_wt, str) and want_wt not in ("1", "true", "yes") else ""
-                    w = wt_mod.create(self.cwd, name,
-                                      hooks=self.hooks, session_id=self.id,
-                                      on_note=lambda line: self.on_event("note", f"↳ wt {label}: {line}"))
-                    wt_cwd, fresh = str(w.path), True
-            except Exception as exc:  # noqa: BLE001 - isolation failing must not fail the task
-                if mode == "write":
-                    # a write agent without a box becomes a research agent: never let it
-                    # loose on the real tree because its worktree failed to materialise
-                    self.on_event("note", f"↳ {label}: worktree unavailable ({exc}) — "
-                                          "downgraded to a read-only subagent")
-                    tools = [t for t in self.tools if t.readonly and t.name not in nested] + list(extra_tools)
-                    helper.tools = tools
-                    helper.system_prompt = SUBAGENT_SYSTEM
-                    mode = "research"
-                else:
-                    self.on_event("note", f"↳ subagent runs in place (worktree unavailable: {exc})")
-            else:
-                helper.cwd = wt_cwd                    # the subagent reads/writes in the worktree only
-                from .tools import ToolContext
-                src_ctx = self.tool_ctx
-                ctx = ToolContext(cwd=wt_cwd, chain=src_ctx.chain,
-                                  search_backend=src_ctx.search_backend,
-                                  searxng_url=src_ctx.searxng_url, skills=src_ctx.skills,
-                                  test_commands=src_ctx.test_commands)
-                helper.bind_tool_ctx(ctx)
-                wt_note = f"\n(its own git worktree: {w.path} on branch {w.branch or '(detached)'}" \
-                          + ("" if fresh else ", pre-existing")
-                if mode == "write":
-                    wt_note += " — the helper wrote here and committed; merge or inspect: "
-                    wt_note += f"git merge {w.branch}   |   inspect: {w.path}   |   rm it: /wt remove {w.path.name}"
-                elif fresh:
-                    wt_note += f"\nReview/merge it: git merge {w.branch}   |   rm it: /wt remove {w.path.name}"
-                wt_note += (f"\nThe worktree path is absolute — resolve paths against {wt_cwd}, not {self.cwd}.")
-        helper.on_event = lambda event, *p, **k: (
-            self.on_event("subagent", label, p[0].get("name", "")) if event == "tool_call" else None)
-        # write mode = approval-free autonomy inside its worktree box (release 0.8.7's sandbox idea):
-        # the write tools touch that ephemeral tree only, and the work tree is merged deliberately.
-        helper.on_approve = (lambda *a: "yes") if mode == "write" else (lambda *a: "no")
+        helper.max_steps = role.steps if role else 0
+        mode, wt_note = self._subagent_box(helper, args, mode, label, extra_tools)
+        tag = f"{role.name} · {model.name}" if role else model.name
+        helper.on_event = lambda event, *p, **k: self._helper_event(label, event, p)
+        self._helper_approvals(helper, mode)
         helper.save = lambda: None                  # helpers don't create saved sessions
         from .planner import _link_stop
         link = _link_stop(self, helper)             # Stop on this chat stops the subagent too
         if on_helper is not None:
             on_helper(helper)                       # agent teams: register for messages, watch its steps
+        self.on_event("note", f"↳ {tag}: {label} — started")
+        started = time.time()
         try:
             known = board.render(exclude=label)
             if known:
                 prompt = (f"Already established by other helpers on this chat (do not redo this work; build on it, "
                           f"and use read_findings for more):\n{known}\n\n---\n{prompt}")
-            helper.run_turn(prompt + SUBAGENT_LIMIT + "\nIf you learn something other helpers may need before "
+            limit = (f"\n\n(Keep your final answer under ~{role.words} words; include paths and line numbers.)"
+                     if role else SUBAGENT_LIMIT)
+            helper.run_turn(prompt + limit + "\nIf you learn something other helpers may need before "
                             "you finish, call share_finding.")
         finally:
             link.set()
@@ -2041,16 +2079,103 @@ class Session:
             return ToolResult(text="error: cancelled by the user before the subagent finished", is_error=True)
         answer = next((m.get("content", "") for m in reversed(helper.messages)
                        if m.get("role") == "assistant" and m.get("content")), "")
-        for key in self.usage_totals:
-            self.usage_totals[key] += helper.usage_totals.get(key, 0)
-        self.merge_usage(helper)
+        with self.__dict__.setdefault("_usage_lock", threading.Lock()):   # parallel helpers finish together
+            for key in self.usage_totals:
+                self.usage_totals[key] += helper.usage_totals.get(key, 0)
+            self.merge_usage(helper)
         steps = sum(1 for m in helper.messages if m.get("role") == "tool")
+        took = f"{steps} tool call(s), {time.time() - started:.0f}s"
         if answer:                                  # later helpers start from this; the lead already has it
             board.post(label, "final answer", answer[:findings_mod.ENTRY_CAP])
         if not answer:
+            self.on_event("note", f"✗ {tag}: {label} — no answer ({took})")
             return ToolResult(text=f"the subagent finished without an answer after {steps} step(s)",
                               is_error=True)
-        return ToolResult(text=f"[subagent: {steps} tool call(s), result only]{wt_note}\n{answer[:8000]}")
+        self.on_event("note", f"✓ {tag}: {label} — done ({took})")
+        cap = role.answer_chars if role else 8000
+        head = f"[{role.name} subagent on {model.name}: {steps} tool call(s), result only]" if role \
+            else f"[subagent: {steps} tool call(s), result only]"
+        return ToolResult(text=f"{head}{wt_note}\n{answer[:cap]}")
+
+    def _helper_event(self, label: str, event: str, payload: tuple) -> None:
+        """A subagent's progress in this chat's views: each tool step, and its notes (prefixed)."""
+        if event == "tool_call" and payload:
+            self.on_event("subagent", label, payload[0].get("name", ""))
+        elif event == "note" and payload:
+            self.on_event("note", f"↳ {label}: {payload[0]}")
+
+    def _helper_approvals(self, helper: "Session", mode: str) -> None:
+        """Read-only helpers never need a yes. A write box approves its own steps inside its throwaway
+        worktree; ask rules and paid calls still reach the user. In-place helpers (run, media, edit without
+        a worktree) follow this chat's auto-approve mode and ask the user through this chat's views."""
+        from .planner import _ask
+        if mode == "research":
+            helper.on_approve = lambda *a: "no"
+            return
+        helper.on_approve = lambda *a, **k: _ask(self, *a, **k)     # parallel helpers' prompts take turns
+        if mode == "write":
+            helper.auto_approve, helper.guard_commits = True, False
+            return
+        helper.auto_approve, helper.guard_commits = self.auto_approve, self.guard_commits
+        if not hasattr(self, "_helpers"):
+            self._helpers = weakref.WeakSet()      # so /auto reaches it while it runs
+        self._helpers.add(helper)
+
+    def _subagent_box(self, helper: "Session", args: dict, mode: str, label: str, extra_tools) -> tuple:
+        """Put a helper in its git worktree when asked (or in write mode, always). Returns (mode, note):
+        a write helper whose worktree fails is downgraded to read-only, never let loose on the real tree."""
+        want_wt = args.get("worktree") if mode != "inplace" else False
+        write_auto = mode == "write" and not want_wt   # a write agent without a box: make one up front
+        if write_auto:
+            want_wt = re.sub(r"[^a-zA-Z0-9-]+", "-", label)[:24].strip("-") or ""
+        if not want_wt:
+            return mode, ""
+        from . import worktree as wt_mod
+        try:
+            w = None
+            if isinstance(want_wt, str) and want_wt not in ("1", "true", "yes"):
+                # an explicit request may abbreviate (find matches prefixes); an auto-derived
+                # write box must adopt an EXACT name only — a prefix match would land its
+                # commits on someone else's branch
+                w = wt_mod.find(self.cwd, want_wt) if not write_auto \
+                    else next((c for c in wt_mod.list_worktrees(self.cwd)[1:]
+                               if c.path.name == wt_mod.slug(want_wt)), None)
+            if w is not None:
+                wt_cwd, fresh = str(w.path), False
+            else:
+                name = want_wt if isinstance(want_wt, str) and want_wt not in ("1", "true", "yes") else ""
+                w = wt_mod.create(self.cwd, name,
+                                  hooks=self.hooks, session_id=self.id,
+                                  on_note=lambda line: self.on_event("note", f"↳ wt {label}: {line}"))
+                wt_cwd, fresh = str(w.path), True
+        except Exception as exc:  # noqa: BLE001 - isolation failing must not fail the task
+            if mode == "write":
+                self.on_event("note", f"↳ {label}: worktree unavailable ({exc}) — "
+                                      "downgraded to a read-only subagent")
+                from . import orchestrate
+                helper.tools = [t for t in self.tools if t.readonly and t.name not in orchestrate.HELPER_EXCLUDE] \
+                    + list(extra_tools)
+                helper.system_prompt = SUBAGENT_SYSTEM
+                return "research", ""
+            self.on_event("note", f"↳ subagent runs in place (worktree unavailable: {exc})")
+            return mode, ""
+        helper.cwd = wt_cwd                    # the subagent reads/writes in the worktree only
+        from .tools import ToolContext
+        src_ctx = self.tool_ctx
+        ctx = ToolContext(cwd=wt_cwd, chain=src_ctx.chain,
+                          search_backend=src_ctx.search_backend,
+                          searxng_url=src_ctx.searxng_url, skills=src_ctx.skills,
+                          test_commands=src_ctx.test_commands)
+        helper.bind_tool_ctx(ctx)
+        note = f"\n(its own git worktree: {w.path} on branch {w.branch or '(detached)'}" \
+               + ("" if fresh else ", pre-existing")
+        if mode == "write":
+            note += " — the helper wrote here and committed; merge or inspect: "
+            note += f"git merge {w.branch}   |   inspect: {w.path}   |   rm it: /wt remove {w.path.name}"
+        elif fresh:
+            note += f"\nReview/merge it: git merge {w.branch}   |   rm it: /wt remove {w.path.name}"
+        note += f"\nThe worktree path is absolute — resolve paths against {wt_cwd}, not {self.cwd}."
+        return mode, note
 
     # ---------------------------------------------------------------- checkpoints / undo
 
@@ -2133,13 +2258,14 @@ class Session:
         return self.estimate_tokens()
 
     def estimate_tokens(self) -> int:
-        return llm.est_tokens(self.system_prompt) + self._tool_schema_tokens() + self._msgs_tokens(self.messages)
+        return llm.est_tokens(self.request_system()) + self._tool_schema_tokens() + self._msgs_tokens(self.messages)
 
     def _tool_schema_tokens(self) -> int:
-        key = tuple(t.name for t in self.tools)
+        offered = self.offered_tools()
+        key = tuple(t.name for t in offered)
         if getattr(self, "_schema_cache", (None, 0))[0] != key:
             blob = json.dumps([{"name": t.name, "description": t.description, "parameters": t.parameters}
-                               for t in self.tools])
+                               for t in offered])
             self._schema_cache = (key, max(llm.est_tokens(blob), 300))
         return self._schema_cache[1]
 

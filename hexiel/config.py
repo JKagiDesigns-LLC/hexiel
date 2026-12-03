@@ -61,6 +61,12 @@ searxng_url = ""            # e.g. http://localhost:8888 when search_backend = "
 # tts = "auto"                # voice-over in made videos: auto (local piper/say/espeak) | openai | deepinfra | none
 # tts_voice = ""              # e.g. a piper voice name, "marin" (openai), "af_bella" (deepinfra Kokoro)
 
+# Agent mode: the main model plans and hands focused jobs to subagents (explore, edit, run, research, media).
+# agent_mode = "orchestrate"  # "orchestrate" (default) | "solo" = the main model does everything itself; /mode switches
+# subagent_profile = ""       # model for subagents ("" = the main model); a cheaper one saves money
+# subagent_profiles = { explore = "glm-flash", edit = "anthropic-sonnet" }   # per role; roles not listed use subagent_profile
+# max_subagents = 4           # subagents running at once; more wait for a slot
+
 # compact_profile = "anthropic-sonnet"   # who writes compaction summaries: a fast cloud model takes seconds, a slow local one many minutes
 
 # Per-tool models: a small, fast model reads big outputs for the main one (digest_min_chars is the size that triggers it).
@@ -227,6 +233,9 @@ class Settings:
     notify: bool = True               # desktop notification when approval is needed / long turns finish
     auto_commit: bool = False         # git-commit the files hexiel changed after each finished turn
     subagent_profile: str = ""        # model profile for `task` subagents ("" = the current model)
+    agent_mode: str = "orchestrate"   # "orchestrate" = the main model plans and hands focused jobs to role subagents (orchestrate.py); "solo" = it does everything itself
+    subagent_profiles: dict = field(default_factory=dict)   # role -> model profile for `task` subagents, e.g. { explore = "haiku", edit = "sonnet" }; a role not listed uses subagent_profile
+    max_subagents: int = 4            # subagents running at once per chat; more wait for a free slot
     toolsets: object = "auto"         # optional tool groups: "auto" | "all" | ["data", …]
     diagnostics: str = "auto"         # "auto" surfaces pyright/tsc/vet/cargo diagnostics after edits; "off" = syntax checks only
     formatter: str = "auto"           # "auto" formats a written/edited file with the installed ruff/prettier/gofmt/rustfmt; "off" = leave as written
@@ -386,6 +395,10 @@ def _settings_from(settings_raw: dict) -> "Settings":
         notify=bool(settings_raw.get("notify", True)),
         auto_commit=bool(settings_raw.get("auto_commit", False)),
         subagent_profile=str(settings_raw.get("subagent_profile", "")),
+        agent_mode="solo" if str(settings_raw.get("agent_mode", "orchestrate")).strip().lower() == "solo" else "orchestrate",
+        subagent_profiles={str(k).strip().lower(): str(v) for k, v in (settings_raw.get("subagent_profiles") or {}).items()
+                           if v} if isinstance(settings_raw.get("subagent_profiles"), dict) else {},
+        max_subagents=max(1, int(settings_raw.get("max_subagents", 4))),
         toolsets=settings_raw.get("toolsets", "auto"),
         diagnostics="off" if str(settings_raw.get("diagnostics", "auto")).lower() == "off" else "auto",
         formatter="off" if str(settings_raw.get("formatter", "auto")).lower() == "off" else "auto",

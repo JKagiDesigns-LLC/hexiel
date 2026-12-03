@@ -25,7 +25,8 @@ import time
 
 from . import modelbusy, planner
 
-DIGESTIBLE = ("read", "grep", "glob", "list", "map", "web_fetch", "web_search", "describe_image")
+DIGESTIBLE = ("read", "grep", "glob", "list", "map", "web_fetch", "web_search", "describe_image",
+              "image_prompt", "image_judge")      # the last two are rosters for image op=design, not tools
 ALIASES = {"search": "web_search", "fetch": "web_fetch", "files": "glob", "vision": "describe_image"}
 MAX_INPUT = 60000
 MAX_OUTPUT_TOKENS = 500       # a slow helper spends most of its time writing: a shorter digest is a faster one

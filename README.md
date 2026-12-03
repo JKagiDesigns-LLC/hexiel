@@ -406,6 +406,24 @@ image_model = "black-forest-labs/FLUX-2-pro"     # optional; each generator has 
 Cloud generators cost money per image. Each result says which service and model made it, the size and the file it
 wrote. New files never replace existing ones unless you name the file.
 
+For anything you'd ask an image app for — "a logo for my photo app called Lumo", "a hero image for the landing
+page", "a flat illustration for the blog header" — hexiel uses **design** mode. A fast text model turns your words
+into a professional prompt (style, composition, lighting, palette, the exact text in quotes), hexiel picks the model
+that is best at that kind of picture (logo, typography, photo, illustration, UI, edit), makes 4 candidates at once,
+and a vision model scores each one (does it match, is the text spelled right, any glitches, composition, looks,
+fit for the use). The best one is saved, with a contact sheet of all four and their scores; if even the best scores
+low, it makes one more round with the judge's notes. Logos also get a transparent PNG and, with `pip install
+vtracer`, an SVG. You approve once, and the approval shows the plan and the most it can cost.
+
+```toml
+[tool_models]
+image_prompt = ["glm-flash"]           # writes the prompts (a fast text model)
+image_judge = ["anthropic-sonnet"]     # scores the candidates (a vision model); DeepInfra's Qwen3-VL is the fallback
+
+[image_routes.deepinfra]               # optional: the model per kind (defaults in hexiel/imagedesign.py)
+logo = "ByteDance/Seedream-5.5"
+```
+
 ### Teams of agents
 
 `task` hands a job to a helper that works alone. A **team** is 2-6 named helpers working at the same time that talk

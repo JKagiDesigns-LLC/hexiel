@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OPTIONAL = {"keyring": "OS keychain for API keys (discover.py)", "pyzbar": "barcode reading needs the zbar system library",
             "qrcode": "fallback only: segno is the core QR library", "aiohttp": "serve extra (the installer adds it)",
             "matplotlib": "nicer charts when installed: imagetools falls back to Pillow",
-            "pyttsx3": "one of several optional voice-over engines for video op=create (videomake.py)"}
+            "pyttsx3": "one of several optional voice-over engines for video op=create (videomake.py)",
+            "rembg": "local logo background removal when installed: imagedesign falls back to Bria or a flood fill",
+            "vtracer": "SVG logos from image op=design when installed: skipped otherwise"}
 # transitive: installed because a declared dependency requires them
 TRANSITIVE = {"rich": "textual", "pygments": "rich", "httpcore": "httpx", "numpy": "see extra"}
 IMPORT_NAMES = {"pillow": "PIL", "pillow-heif": "pillow_heif", "imageio-ffmpeg": "imageio_ffmpeg", "tree-sitter": "tree_sitter",

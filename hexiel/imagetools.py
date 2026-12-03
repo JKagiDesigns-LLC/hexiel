@@ -14,11 +14,16 @@ ops
   icons    favicon.ico + web/iOS/Android icon sizes from one image into a folder
   chart    bar / hbar / line / pie chart from `data` → `out` (matplotlib when installed, else Pillow)
   card     a title / social card: `preset`, background (colour, "#a,#b" gradient or an image), title, subtitle, logo
-  generate an AI image from `prompt` (+ `reference` images to edit): OpenAI, Gemini, OpenRouter, DeepInfra or a
-           local ComfyUI — see imagegen.py; `provider`, `model`, `n`, `aspect`, `quality`, `negative` (ComfyUI)
+  design   THE way to make a new picture (see imagedesign.py): the brief in `prompt` → a pro prompt, the best model
+           for the `kind` (logo|typography|photo|illustration|ui|edit, auto), `n` candidates (4), a vision judge
+           picks the winner, one refinement round when it scores low, a contact sheet of all with scores; logos also
+           get a transparent PNG and an SVG (vtracer), `set` adds app icons. `text` = exact words, `raw` = keep
+           the prompt verbatim, `reference` = an image to edit, `aspect`/`preset`, `provider`, `model`, `refine`
+  generate one AI image from an exact `prompt` (+ `reference` images to edit): OpenAI, Gemini, OpenRouter,
+           DeepInfra or a local ComfyUI — see imagegen.py; `provider`, `model`, `n`, `aspect`, `quality`, `negative`
   help     this text
 
-presets (create, card, chart, generate: `preset` instead of width/height): see PRESETS below.
+presets (create, card, chart, generate, design: `preset` instead of width/height): see PRESETS below.
 
 chart data: {"Mon": 3, "Tue": 5} | {"labels": [...], "values": [...]} | {"labels": [...], "series": {"A": [...], "B": [...]}}
   args: chart="bar|hbar|line|pie", title, background, color (one-series colour), out
@@ -1210,30 +1215,46 @@ def help_op(args: dict, cwd: str) -> tuple[str, list]:
 
 def generate(args: dict, cwd: str, settings=None) -> tuple[str, list]:
     from . import imagegen
-    if settings is None:
-        try:
-            from .config import load_config
-            settings = load_config().settings
-        except (SystemExit, ValueError, OSError):
-            settings = None
     try:
-        return imagegen.generate(args, cwd, settings)
+        return imagegen.generate(args, cwd, _settings(settings))
     except imagegen.GenError as exc:
         raise ImageError(str(exc)) from None
 
 
-OPS = {"info": info, "edit": edit, "create": create, "combine": combine, "diff": diff, "convert": convert,
-       "gif": gif, "qr": qr, "icons": icons, "chart": chart, "card": card, "generate": generate, "help": help_op}
+def _settings(settings):
+    if settings is None:
+        try:
+            from .config import load_config
+            return load_config().settings
+        except (SystemExit, ValueError, OSError):
+            return None
+    return settings
 
 
-def run(args: dict, cwd: str, settings=None) -> tuple[str, list, bool]:
+def design(args: dict, cwd: str, settings=None, session=None) -> tuple[str, list]:
+    from . import imagedesign, imagegen
+    try:
+        return imagedesign.design(args, cwd, _settings(settings), session)
+    except imagegen.GenError as exc:
+        raise ImageError(str(exc)) from None
+
+
+OPS = {"design": design, "info": info, "edit": edit, "create": create, "combine": combine, "diff": diff,
+       "convert": convert, "gif": gif, "qr": qr, "icons": icons, "chart": chart, "card": card, "generate": generate,
+       "help": help_op}
+
+
+def run(args: dict, cwd: str, settings=None, session=None) -> tuple[str, list, bool]:
     """(text, outputs, is_error) for the tool."""
     op = str(args.get("op") or ("edit" if args.get("steps") and args.get("path") else "info")).lower()
     fn = OPS.get(op)
     if fn is None:
         return f"error: op must be one of {', '.join(OPS)}", [], True
     try:
-        text, outputs = fn(args, cwd, settings) if fn is generate else fn(args, cwd)
+        if fn is design:
+            text, outputs = design(args, cwd, settings, session)
+        else:
+            text, outputs = fn(args, cwd, settings) if fn is generate else fn(args, cwd)
     except ImageError as exc:
         return f"error: {exc}", [], True
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -1242,20 +1263,18 @@ def run(args: dict, cwd: str, settings=None) -> tuple[str, list, bool]:
 
 
 DESCRIPTION = (
-    "Look at, create and change images locally with Pillow (no vision needed); the result file is shown to the user. "
-    "op=info (size, EXIF, colours, layout, OCR) | edit (path + steps → out) | create (width/height or preset, "
-    "background + steps) | combine (paths/glob → grid|row|column, labels) | diff (path vs other) | convert (→ format, "
-    "max_kb, strip) | gif | qr (text) | icons (favicon + app sizes) | chart (chart=bar|hbar|line|pie, data, title) | "
-    "card (title card: preset, title, subtitle, logo, background) | generate (AI image from prompt, reference to edit; "
-    "aspect, n, provider, model; costs money unless local) | help (all options, presets). "
-    "steps: [{do: crop box=[x,y,w,h]|trim|aspect}, {do: resize width/height fit=contain|cover|stretch | scale}, "
-    "rotate degrees, flip, pad width height color, adjust brightness/contrast/saturation/sharpness/gamma (1=same), "
-    "filter name=blur|sharpen|smooth|detail|edges|emboss|contour, grayscale, sepia, invert, replace_color from to, "
-    "transparent color, opacity value, round_corners radius, border width color, shadow, gradient from to, "
-    "{do: text text at='center'|'top'|'x,y' size color stroke background align, max_width wraps, box=[x,y,w,h] wraps "
-    "+ shrinks to fit}, shape kind=rect|ellipse|line|arrow box|points color fill, watermark text|image, "
-    "redact box mode=black|blur|pixelate, paste image at width]. Colours: names, #hex, rgb(); background \"#a,#b\" = "
-    "gradient. Boxes may use '10%'.")
+    "Images. Any request to MAKE a picture (logo, icon, illustration, photo, hero/banner, poster, mockup, art) → "
+    "op=design with the plain brief in prompt: it writes a pro prompt, picks the best AI model, makes 4, a vision "
+    "model picks the best (logos also get a transparent PNG/SVG; set=web|ios|android|all adds app icons). kind="
+    "logo|typography|photo|illustration|ui|edit (auto), text= exact words to show, aspect, n, reference (to edit), "
+    "raw=true keeps your exact prompt. Paid unless local; never draw logos or art from shapes with create/edit. "
+    "Local Pillow ops (free) are for editing existing images, charts and simple cards: info | edit (path + steps → "
+    "out) | create | combine (paths → grid|row|column) | diff | convert (format, max_kb, strip) | gif | qr | icons | "
+    "chart (chart=bar|hbar|line|pie, data) | card (preset, title, subtitle, logo) | generate (one image, exact "
+    "prompt) | help. steps: crop box=[x,y,w,h]|trim|aspect, resize width/height fit|scale, rotate, flip, pad, "
+    "adjust brightness/contrast/saturation/sharpness/gamma, filter name, grayscale, sepia, invert, replace_color, "
+    "transparent color, opacity, round_corners, border, shadow, gradient, text (at, size, color, box wraps+fits), "
+    "shape, watermark, redact, paste. help lists every option.")
 
 
 def tool_def():
@@ -1283,7 +1302,9 @@ def tool_def():
         "text": {"type": "string"}, "size": {"type": "integer"}, "color": {"type": "string"},
         "set": {"type": "string", "enum": ["web", "ios", "android", "all"]},
         "preset": {"type": "string", "description": "og, twitter, instagram-square, instagram-story, youtube-thumb, a4…"},
-        "prompt": {"type": "string"}, "aspect": {"type": "string"},
+        "prompt": {"type": "string", "description": "design: the brief in plain words; generate: the exact prompt"},
+        "kind": {"type": "string", "enum": ["logo", "typography", "photo", "illustration", "ui", "edit"]},
+        "raw": {"type": "boolean"}, "aspect": {"type": "string"},
         "n": {"type": "integer"}, "provider": {"type": "string"}, "model": {"type": "string"},
         "negative": {"type": "string"},
         "reference": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
@@ -1293,13 +1314,16 @@ def tool_def():
     }, "required": ["op"]}
 
     def run_tool(args, ctx):
-        text, outputs, is_error = run(args, ctx.cwd, getattr(getattr(ctx, "session", None), "settings", None))
+        session = getattr(ctx, "session", None)
+        text, outputs, is_error = run(args, ctx.cwd, getattr(session, "settings", None), session)
         return ToolResult(text=text, is_error=is_error, outputs=outputs)
 
     def costly(args, ctx):
-        from . import imagegen
-        if str(args.get("op") or "").lower() != "generate":
-            return ""
-        return imagegen.costly(args, getattr(getattr(ctx, "session", None), "settings", None))
+        from . import imagedesign, imagegen
+        op = str(args.get("op") or "").lower()
+        settings = getattr(getattr(ctx, "session", None), "settings", None)
+        if op == "design":
+            return imagedesign.costly(args, _settings(settings))
+        return imagegen.costly(args, settings) if op == "generate" else ""
 
     return ToolDef("image", DESCRIPTION, params, run=run_tool, costly=costly)

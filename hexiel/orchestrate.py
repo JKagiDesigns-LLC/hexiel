@@ -71,7 +71,7 @@ ROLES = {
         "media", "images and video: generate (logos, illustrations, photos), edit, resize/convert, clips",
         "You are a media subagent for a coding lead. Make or change the images and videos described with the "
         "`image` and `video` tools. Logos, illustrations, icons with artwork and photos are made with the AI "
-        "image generator (image op=generate, or its higher-level design op when it offers one) and refined from "
+        "image generator (image op=design: it writes the prompt, makes 4 candidates and picks the best) and refined from "
         "there — never draw them from shapes, SVG paths or drawing steps; use drawing ops only for plain "
         "graphics such as charts, simple badges or overlays on an existing image. Save the files where you "
         "were told (or a sensible project path) and check the result (view_image / describe_image). Reply with "

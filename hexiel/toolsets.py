@@ -17,8 +17,8 @@ GROUPS = {
     "research": "deep web research: many searches + pages read in parallel, cited evidence pack",
     "desktop": "this machine's screen: screenshot capture, system clipboard read/write, "
                "OCR text extraction from images",
-    "media": "make or change images and videos: AI image/video generation, drawing, social cards, charts, "
-             "resize/convert, trim/join/caption videos, build a video from scenes with voice-over",
+    "media": "images and video: AI design of any picture (logo, icon, illustration, photo, banner: best of 4), "
+             "image edit/resize/convert, charts, cards, AI video, trim/join/caption, videos with voice-over",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {".csv", ".tsv", ".xlsx", ".xlsm", ".xls", ".parquet", ".db", ".sqlite", ".sqlite3",
@@ -137,6 +137,29 @@ def _looks_like(group: str, cwd: str) -> bool:
     except OSError:
         pass
     return False
+
+
+# "make me a logo", "design an icon for…", "generate a hero image": a request to make a picture (cheap, no model)
+_MAKE = r"\b(make|create|design|draw|generate|render|paint|produce|come up with|give me|(?:need|want) an?)\b"
+_PICTURE = (r"\b(logo|icon|favicon|illustration|picture|image|photo|banner|poster|flyer|thumbnail|wallpaper|artwork|"
+            r"mock-?up|mascot|sticker|hero image|cover art|drawing)s?\b")
+_NOT_PICTURE = r"\b(docker|container|base|disk|vm|os|iso|registry|podman)\s+images?\b"
+
+
+def wants_media(text: str) -> bool:
+    """True when a message asks for a picture to be made: the media tools load before the model answers."""
+    import re
+    low = (text or "").lower()[:2000]
+    if not re.search(_PICTURE, low) or re.search(_NOT_PICTURE, low):
+        return False
+    return bool(re.search(_MAKE + r"[^.?!\n]{0,60}" + _PICTURE, low) or re.match(r"\s*(an?\s+)?" + _PICTURE, low))
+
+
+def autoload(session, text: str) -> str:
+    """Load the media group for a picture request (toolsets = "auto" only). Returns what was added, or ''."""
+    if getattr(session.settings, "toolsets", "auto") != "auto" or "media" in getattr(session, "loaded_toolsets", {"media"}):
+        return ""
+    return load(session, "media") if wants_media(text) else ""
 
 
 def load(session, group: str) -> str:

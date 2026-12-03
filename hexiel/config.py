@@ -100,6 +100,9 @@ searxng_url = ""            # e.g. http://localhost:8888 when search_backend = "
 # comfyui_url = "http://127.0.0.1:8188"
 # comfyui_checkpoint = ""     # "" = the first checkpoint ComfyUI lists
 # comfyui_workflow = ""       # your own workflow (ComfyUI "Export (API)" JSON) with {{prompt}} {{negative}} {{seed}} {{width}} {{height}}
+# image op=design (best of 4, judged): [tool_models] image_prompt = a fast text model, image_judge = a vision model;
+# [image_routes] picks the model per kind: logo = "…" (any provider) or [image_routes.deepinfra] logo = "…";
+# also candidates = 4, threshold = 7.0 (a lower best score gets one refinement round)
 # redact_secrets = "full"       # hide credentials (API keys, tokens, passwords) from the AI: scrubbed out of tool output and typed text before it reaches any model | "off" = send everything as-is
 
 [models.glm-flash]
@@ -271,6 +274,7 @@ class Settings:
     comfyui_url: str = "http://127.0.0.1:8188"
     comfyui_checkpoint: str = ""      # "" = the first checkpoint ComfyUI lists
     comfyui_workflow: str = ""        # path to an API-format workflow JSON with {{prompt}} etc. ("" = the built-in txt2img)
+    image_routes: dict = field(default_factory=dict)  # [image_routes]: image op=design model per kind (imagedesign.ROUTES)
     auto_context: str = "auto"        # a local project brief on a session's first message, and the matching slice of installed programs per message: "auto" | "off"
     video_provider: str = "auto"      # video op=generate: "auto" (first provider with a key) | "deepinfra" | "gemini"
     video_model: str = ""             # video op=generate model ("" = the provider's default, see videogen.MODELS)
@@ -337,6 +341,8 @@ def load_config(model_override: str | None = None) -> Config:
                          f"(you have: {have}). Add a [models.NAME] table — see https://hexiel.tech/config/")
     if isinstance(raw.get("spend"), dict):
         settings.spend = raw["spend"]
+    if isinstance(raw.get("image_routes"), dict):
+        settings.image_routes = raw["image_routes"]
     tm = raw.get("tool_models", {})
     if isinstance(tm, dict):
         settings.tool_models = {str(k): (v if isinstance(v, (dict, list)) else str(v)) for k, v in tm.items()}

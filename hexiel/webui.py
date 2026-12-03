@@ -84,13 +84,31 @@ def status_state(session: Session) -> dict:
     }
 
 
+class Viewer:
+    """One connected socket: its own bounded outbox and sender task, so a tab that stops reading (backgrounded,
+    half-dead, or a relay tunnel that stalls) holds up only itself, never the other views or the session."""
+
+    def __init__(self, ws, transport=None) -> None:
+        self.ws = ws
+        self.transport = transport            # aborted if a polite close can't get through
+        self.outbox: asyncio.Queue = asyncio.Queue(maxsize=WebState.OUTBOX_MAX)
+        self.task: asyncio.Task | None = None
+
+
 class WebState:
     """Server-side canonical chat view, shared by all browser tabs."""
+
+    # A view this many frames behind (a streamed reply is a frame per few characters), or whose socket takes
+    # longer than SEND_TIMEOUT to accept one frame, is dropped with BEHIND_CODE; the page reconnects and the
+    # catch-up frame brings it back to exactly what the others see.
+    OUTBOX_MAX = 4000
+    SEND_TIMEOUT = 10.0
+    BEHIND_CODE = 4002
 
     def __init__(self, session: Session, driver=None) -> None:
         self.session = session
         self.driver = driver       # a terminal UI that owns the chat: it runs the turns, we only mirror it
-        self.clients: dict[web.WebSocketResponse, asyncio.AbstractEventLoop] = {}
+        self.clients: dict[web.WebSocketResponse, Viewer] = {}     # touched on the event loop only
         self.approvals: dict[int, dict] = {}   # id -> {"event": Event, "verdict": str}
         self.lock = threading.Lock()
         self.busy = False
@@ -226,16 +244,105 @@ class WebState:
         threads; None is the shutdown sentinel that lets cancellation land."""
         loop = asyncio.get_running_loop()
         while True:
-            payload = await loop.run_in_executor(None, self.queue.get)
-            if payload is None:
-                return
-            with self.lock:
-                clients = list(self.clients.keys())
-            for ws in clients:
+            batch = [await loop.run_in_executor(None, self.queue.get)]
+            while True:                    # take everything already waiting: one executor hop per burst, not per delta
                 try:
-                    await ws.send_str(payload)
-                except Exception:
-                    self.clients.pop(ws, None)
+                    batch.append(self.queue.get_nowait())
+                except Exception:          # queue.Empty
+                    break
+            for payload in self._merge_text(batch):
+                if payload is None:
+                    return
+                for viewer in list(self.clients.values()):
+                    self._offer(viewer, payload)
+                await asyncio.sleep(0)     # let the senders run, so a long burst can't fill a healthy view's outbox
+
+    @staticmethod
+    def _merge_text(batch: list) -> list:
+        """Consecutive streamed-text frames in one burst become one frame (the views append deltas, so it reads
+        the same) — fewer frames to send, and fewer for a phone over the relay to draw."""
+        out: list = []
+        for payload in batch:
+            if (payload is not None and out and out[-1] is not None and payload.startswith('{"t": "text"')
+                    and out[-1].startswith('{"t": "text"')):
+                try:
+                    a, b = json.loads(out[-1]), json.loads(payload)
+                    if set(a) == set(b) == {"t", "delta"}:
+                        out[-1] = json.dumps({"t": "text", "delta": a["delta"] + b["delta"]})
+                        continue
+                except ValueError:
+                    pass
+            out.append(payload)
+        return out
+
+    # -- per-view delivery (event loop only)
+
+    def attach(self, ws, transport=None) -> Viewer:
+        """Start delivering to a view. Its first frame is the catch-up, queued before any live frame."""
+        viewer = Viewer(ws, transport)
+        viewer.outbox.put_nowait(json.dumps(self.catch_up()))
+        self.clients[ws] = viewer
+        viewer.task = asyncio.create_task(self._sender(viewer))
+        return viewer
+
+    def detach(self, ws) -> None:
+        viewer = self.clients.pop(ws, None)
+        if viewer is not None and viewer.task is not None and viewer.task is not asyncio.current_task():
+            viewer.task.cancel()
+
+    async def send_to(self, ws, payload: str) -> None:
+        """One frame to one view, in order with its broadcasts; returns once written (for the phone's requests)."""
+        viewer = self.clients.get(ws)
+        if viewer is None:
+            raise ConnectionError("that view is gone")
+        done = asyncio.get_running_loop().create_future()
+        if not self._offer(viewer, (payload, done)):
+            raise ConnectionError("that view fell behind and was dropped")
+        await done
+
+    def _offer(self, viewer: Viewer, item) -> bool:
+        try:
+            viewer.outbox.put_nowait(item)
+            return True
+        except asyncio.QueueFull:
+            self._drop(viewer)
+            return False
+
+    async def _sender(self, viewer: Viewer) -> None:
+        while True:
+            item = await viewer.outbox.get()
+            payload, done = item if isinstance(item, tuple) else (item, None)
+            try:
+                await asyncio.wait_for(viewer.ws.send_str(payload), self.SEND_TIMEOUT)
+            except asyncio.CancelledError:
+                if done is not None and not done.done():
+                    done.set_exception(ConnectionError("the view closed"))
+                raise
+            except Exception as exc:  # noqa: BLE001 - too slow, or the socket is gone
+                if done is not None and not done.done():
+                    done.set_exception(ConnectionError(f"couldn't reach the view ({type(exc).__name__})"))
+                self._drop(viewer)
+                return
+            if done is not None and not done.done():
+                done.set_result(None)
+
+    def _drop(self, viewer: Viewer) -> None:
+        """Stop sending to a view that fell behind and close it; it reconnects and catches up."""
+        if self.clients.get(viewer.ws) is not viewer:
+            return
+        self.detach(viewer.ws)
+        while not viewer.outbox.empty():                      # fail any phone request still waiting in it
+            item = viewer.outbox.get_nowait()
+            if isinstance(item, tuple) and not item[1].done():
+                item[1].set_exception(ConnectionError("the view fell behind and was dropped"))
+
+        async def close():
+            try:
+                await asyncio.wait_for(viewer.ws.close(code=self.BEHIND_CODE, message=b"behind"), 2)
+            except Exception:  # noqa: BLE001 - a stalled peer can't take the close frame either
+                if viewer.transport is not None:
+                    viewer.transport.abort()
+        asyncio.get_running_loop().create_task(close())
 
     # -- session event fan-out
 
@@ -497,9 +604,8 @@ def make_app(session: Session, driver=None) -> web.Application:
     async def websocket(request):
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024 * 1024)
         await ws.prepare(request)
-        state.clients[ws] = asyncio.get_running_loop()
+        state.attach(ws, request.transport)
         try:
-            await ws.send_str(json.dumps(state.catch_up()))
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
                     try:
@@ -522,7 +628,7 @@ def make_app(session: Session, driver=None) -> web.Application:
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
-            state.clients.pop(ws, None)
+            state.detach(ws)
             phone_mod.link(session).detach(id(ws))
         return ws
 
@@ -533,7 +639,9 @@ def make_app(session: Session, driver=None) -> web.Application:
         def send(frame: dict) -> None:
             if ws.closed:
                 raise ConnectionError("the phone's socket closed")
-            asyncio.run_coroutine_threadsafe(ws.send_str(json.dumps(frame)), loop).result(5)
+            # through the view's own outbox, so it stays in order with the broadcasts and a stalled socket can't
+            # be written from two places at once
+            asyncio.run_coroutine_threadsafe(state.send_to(ws, json.dumps(frame)), loop).result(5)
         return send
 
     heal = {"ws": None, "incidents": [], "description": "", "changes": None}

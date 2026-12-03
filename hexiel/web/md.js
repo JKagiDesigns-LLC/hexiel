@@ -129,3 +129,19 @@ function renderMarkdown(src) {
   flushParagraph(para);
   return html;
 }
+/* While a reply streams in, everything up to its last blank line outside a code fence is final: md.js ends
+   every block there (paragraph, list, quote, table), so rendering that prefix and the rest separately gives
+   the same HTML as rendering the whole. Returns the index just past that blank line, scanning from `from`
+   (itself such a boundary, or 0); the caller keeps the prefix's DOM and re-renders only the open tail. */
+function markdownSettled(src, from = 0) {
+  let pos = from, end = from, fence = false;
+  for (;;) {
+    const nl = src.indexOf("\n", pos);
+    if (nl < 0) return end;
+    const line = src.slice(pos, nl);
+    if (fence) { if (/^\s*```\s*$/.test(line)) fence = false; }
+    else if (/^\s*```(\w*)\s*$/.test(line)) fence = true;
+    else if (!line.trim()) end = nl + 1;
+    pos = nl + 1;
+  }
+}

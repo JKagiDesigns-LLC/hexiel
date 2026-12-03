@@ -31,17 +31,62 @@ function newLive() {
   return live;
 }
 
+// Streamed text is drawn at most once per animation frame, however many deltas arrive in between, and only
+// the still-open tail of a segment is re-rendered: blocks that ended at a blank line keep their DOM. (It used
+// to re-render the whole reply on every delta, so a long reply slowed down as it grew.)
+const textDirty = new Set(); // text segments with deltas not yet drawn
+let textFrame = 0;
+
 function appendText(delta) {
   if (!live) live = newLive();
   if (!live.body) {
     live.body = document.createElement("div");
     live.body.className = "body";
+    live.body._md = { text: "", done: 0, tail: [] };
     live.flow.appendChild(live.body);
     live.text = "";
   }
   live.text += delta;
-  live.body.innerHTML = renderMarkdown(live.text);
-  $("#chat").scrollTop = $("#chat").scrollHeight;
+  live.body._md.text = live.text;
+  textDirty.add(live.body);
+  if (!textFrame) textFrame = requestAnimationFrame(flushText);
+}
+
+function drawStreamed(el) {
+  const st = el._md;
+  if (!st) return;
+  for (const n of st.tail) n.remove();
+  const end = markdownSettled(st.text, st.done);
+  if (end > st.done) {
+    el.insertAdjacentHTML("beforeend", renderMarkdown(st.text.slice(st.done, end)));
+    st.done = end;
+  }
+  const tpl = document.createElement("template");
+  tpl.innerHTML = renderMarkdown(st.text.slice(st.done));
+  st.tail = [...tpl.content.childNodes];
+  el.append(tpl.content);
+}
+
+function flushText() {
+  textFrame = 0;
+  if (!textDirty.size) return;
+  const chat = $("#chat");
+  // follow the reply only if the reader is at the bottom; someone who scrolled up to read stays put
+  const follow = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 120;
+  for (const el of textDirty) drawStreamed(el);
+  textDirty.clear();
+  if (follow) chat.scrollTop = chat.scrollHeight;
+}
+
+// The reply is complete (or the chat is redrawn): one full render of each segment still waiting for a frame.
+function settleText() {
+  if (textFrame) cancelAnimationFrame(textFrame);
+  textFrame = 0;
+  for (const el of textDirty) {
+    el.innerHTML = renderMarkdown(el._md.text);
+    el._md = null;
+  }
+  textDirty.clear();
 }
 
 function addTool(toolMsg) {
@@ -199,6 +244,7 @@ function toolDone(data) {
 }
 
 function renderHistory(items) {
+  settleText();
   $("#chat").innerHTML = "";
   for (const item of items) {
     if (item.t === "user") {
@@ -250,8 +296,10 @@ function renderHistory(items) {
 
 function finishTurn(data) {
   if (live) {
+    settleText();
     if (live.body && live.text.trim()) {
       live.body.innerHTML = renderMarkdown(live.text.trim());
+      live.body._md = null;
     }
     live.thinking.remove();
     // collapse finished tools' previews

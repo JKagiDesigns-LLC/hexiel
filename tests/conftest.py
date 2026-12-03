@@ -36,3 +36,25 @@ def isolated_dirs(tmp_path_factory, monkeypatch):
     symbols_mod._INDEXES.clear()
     monkeypatch.setattr(symbols_mod, "WARM_ENABLED", False)  # no background indexer outliving the test's HEXIEL_DATA
     monkeypatch.setattr(inventory_mod, "_CACHE", None)
+
+
+_real_getaddrinfo = __import__("socket").getaddrinfo
+
+
+def _fast_getaddrinfo(host, *args, **kwargs):
+    """Tests use one-word and .local hosts (http://x, http://h, http://x.local) as servers that don't exist. On a machine whose
+    resolver also asks the local network (systemd-resolved LLMNR/mDNS) each lookup takes ~4 s to fail, which
+    doubled the suite's run time. Fail them at once, as an offline DNS would; localhost and real names resolve."""
+    name = host.decode() if isinstance(host, bytes) else host
+    fake = isinstance(name, str) and name and ":" not in name and (
+        ("." not in name and name.lower() not in ("localhost", "ip6-localhost"))
+        or name.lower().endswith((".local", ".lan")))            # mDNS names: ~7.5 s each to fail
+    if fake:
+        import socket
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def no_slow_dns_for_fake_hosts(monkeypatch):
+    monkeypatch.setattr("socket.getaddrinfo", _fast_getaddrinfo)

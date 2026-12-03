@@ -17,6 +17,9 @@ GROUPS = {
     "research": "deep web research: many searches + pages read in parallel, cited evidence pack",
     "desktop": "this machine's screen: screenshot capture, system clipboard read/write, "
                "OCR text extraction from images",
+    "media": "make or change images and videos: AI image/video generation, drawing, social cards, charts, "
+             "resize/convert, trim/join/caption videos, build a video from scenes with voice-over",
+    "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {".csv", ".tsv", ".xlsx", ".xlsm", ".xls", ".parquet", ".db", ".sqlite", ".sqlite3",
              ".ipynb"}
@@ -41,6 +44,13 @@ def _group_tools(group: str) -> list:
     if group == "desktop":
         from .desktop import desktop_tools
         return desktop_tools()
+    if group == "media":
+        from .imagetools import tool_def as image_tool
+        from .videotools import tool_def as video_tool
+        return [image_tool(), video_tool()]
+    if group == "containers":
+        from .tools import container_tool
+        return [container_tool()]
     return []
 
 
@@ -78,6 +88,25 @@ def _schedule_tool():
 
 
 DOC_EXTS = {".pdf", ".docx"}
+CONTAINER_FILES = {"dockerfile", "containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml",
+                   "compose.yaml", "podman-compose.yml", "podman-compose.yaml"}
+
+
+def _has_container_files(root: Path) -> bool:
+    """A Dockerfile/Containerfile/compose file at the top or one level down (e.g. docker/, deploy/)."""
+    try:
+        for child in root.iterdir():
+            if child.name in SKIP:
+                continue
+            name = child.name.lower()
+            if child.is_file() and (name in CONTAINER_FILES or name.startswith("dockerfile.")
+                                    or name.endswith(".dockerfile")):
+                return True
+            if child.is_dir() and any(p.name.lower() in CONTAINER_FILES for p in list(child.iterdir())[:200]):
+                return True
+    except OSError:
+        pass
+    return False
 
 
 def _looks_like(group: str, cwd: str) -> bool:
@@ -87,6 +116,8 @@ def _looks_like(group: str, cwd: str) -> bool:
     if group == "desktop":
         from .desktop import _has_desktop
         return _has_desktop()
+    if group == "containers":
+        return _has_container_files(Path(cwd))
     if group == "docs":
         exts = DOC_EXTS
     elif group == "data":

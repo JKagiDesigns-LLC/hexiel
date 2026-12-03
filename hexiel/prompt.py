@@ -70,8 +70,9 @@ Prefer editing existing files to creating new ones.
   `python` script and print only what you need; make independent calls in one
   turn; use `task` for open-ended searches. Never re-run variants of a call
   whose output was huge or useless.
-- Data, docs, knowledge and research tools load with `load_tools`; use them
-  instead of reading whole data files or documents.
+- Data, docs, knowledge, research, media (images/video) and container tools
+  load with `load_tools`; use them instead of reading whole data files or
+  documents, or scripting images, video or docker by hand.
 - Three or more steps: start with the `todo` tool and finish the whole list.
   If the user asks for a plan to confirm first, write it and stop.
 - Save the user's corrections and confirmed preferences to memory.

@@ -1916,6 +1916,33 @@ def _params_hints(code: str) -> dict:
 
 # ---------------------------------------------------------------- registry
 
+
+def container_tool() -> ToolDef:
+    """The container tool, in the optional `containers` group (toolsets.py): loaded when the project has a
+    Dockerfile/Containerfile/compose file, or on demand with load_tools."""
+    obj = lambda **props: {"type": "object", "properties": props}  # noqa: E731
+    return ToolDef("container", "Docker, Docker Compose and Podman, natively — prefer it over bash for container work. "
+            "runtime: 'docker' or 'podman' (default: the detected one; both work when both are installed). "
+            "actions: list, images, run (image, name, ports[], volumes[], cmd), exec (container, cmd, stdin?), "
+            "logs (container, tail), build (path, tag), pull (image), start|stop|restart|rm|inspect (container), "
+            "compose (compose_action: up|down|ps|logs|build|pull|restart|stop|start|exec|config; "
+            "path = compose file(s), project, services[], build=true for up --build; exec needs one service + cmd). "
+            "Compose uses `<runtime> compose`, falling back to docker-compose / podman-compose. "
+            "cmd is run directly, NOT through a shell: no pipes, heredocs or redirects — use "
+            "cmd='sh -c \"...\"' for a shell, and `stdin` to send text (e.g. a patch) to the command; "
+            "for pipelines between containers use the bash tool.",
+            obj(action={"type": "string"}, runtime={"type": "string", "enum": ["docker", "podman"]},
+                image={"type": "string"}, name={"type": "string"},
+                container={"type": "string"}, cmd={"type": "string"}, stdin={"type": "string"},
+                path={"type": "string"}, tag={"type": "string"}, project={"type": "string"},
+                services={"type": "array", "items": {"type": "string"}}, build={"type": "boolean"},
+                ports={"type": "array", "items": {"type": "string"}},
+                volumes={"type": "array", "items": {"type": "string"}},
+                tail={"type": "integer"},
+                compose_action={"type": "string"}, timeout=_TIMEOUT_PROP),
+            run=_container)
+
+
 def build_tools(chain: Toolchain) -> list[ToolDef]:
     from .config import load_config
     try:
@@ -2055,8 +2082,6 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                 "the roster comes from [tool_models] describe_image in config.toml.",
                 obj(path={"type": "string"}, question={"type": "string"}),
                 readonly=True, run=_describe_image),
-        __import__("hexiel.imagetools", fromlist=["tool_def"]).tool_def(),
-        __import__("hexiel.videotools", fromlist=["tool_def"]).tool_def(),
         __import__("hexiel.phone", fromlist=["tool_def"]).tool_def(),
         ToolDef("web_fetch", "Fetch a URL and return its text content (HTML stripped).",
                 obj(url={"type": "string"}, max_chars={"type": "integer"}),
@@ -2095,26 +2120,6 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
         ToolDef("lsp_install", "Install a missing language server for the lsp tool. The user sees the exact command and must "
                 "approve it. Only when lsp reported it missing AND the user wants that language",
                 obj(server={"type": "string"}), always_ok=True, run=_lsp_install),
-        ToolDef("container", "Docker, Docker Compose and Podman, natively — prefer it over bash for container work. "
-                "runtime: 'docker' or 'podman' (default: the detected one; both work when both are installed). "
-                "actions: list, images, run (image, name, ports[], volumes[], cmd), exec (container, cmd, stdin?), "
-                "logs (container, tail), build (path, tag), pull (image), start|stop|restart|rm|inspect (container), "
-                "compose (compose_action: up|down|ps|logs|build|pull|restart|stop|start|exec|config; "
-                "path = compose file(s), project, services[], build=true for up --build; exec needs one service + cmd). "
-                "Compose uses `<runtime> compose`, falling back to docker-compose / podman-compose. "
-                "cmd is run directly, NOT through a shell: no pipes, heredocs or redirects — use "
-                "cmd='sh -c \"...\"' for a shell, and `stdin` to send text (e.g. a patch) to the command; "
-                "for pipelines between containers use the bash tool.",
-                obj(action={"type": "string"}, runtime={"type": "string", "enum": ["docker", "podman"]},
-                    image={"type": "string"}, name={"type": "string"},
-                    container={"type": "string"}, cmd={"type": "string"}, stdin={"type": "string"},
-                    path={"type": "string"}, tag={"type": "string"}, project={"type": "string"},
-                    services={"type": "array", "items": {"type": "string"}}, build={"type": "boolean"},
-                    ports={"type": "array", "items": {"type": "string"}},
-                    volumes={"type": "array", "items": {"type": "string"}},
-                    tail={"type": "integer"},
-                    compose_action={"type": "string"}, timeout=_TIMEOUT_PROP),
-                run=_container),
         ToolDef("skill", "Load an installed skill's instructions into context so its methodology "
                 "replaces the default approach for the current task.",
                 obj(name={"type": "string"}), readonly=True, run=_skill),

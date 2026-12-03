@@ -517,11 +517,16 @@ an Intel iGPU at ~12 tokens/s. Hybrid "thinking" models should run with
 `bash` · `python` (batch many steps into one local script) · `read` (also `symbol=` for one definition,
 `around=` for a few lines) · `write` ·
 `edit` · `glob` · `grep` · `list` · `map` (cached project tree) · `file_info` ·
-`powershell` · `test` (your detected runner) · `container` (docker/podman +
-compose) · `view_image` / `image` (edit, charts, cards, AI generation) · `web_search` / `web_fetch` (no API key
+`powershell` · `test` (your detected runner) · `view_image` · `web_search` / `web_fetch` (no API key
 needed) · `memory` · `todo` · `gitlab_mr` · `skill` · `knowledge_search` / `knowledge_find_docs` / `knowledge_add`
 · `notebook` (Jupyter .ipynb cell edits) · `render` (look at an HTML/Markdown page or URL) · `team` / `team_msg` · desktop toolset: `screenshot` · `clipboard` · `ocr` (auto-loaded when a display is present;
-screenshots attach to the conversation and OCR uses tesseract) — plus any MCP server's tools and any OpenWebUI plugin in `plugins/`.
+screenshots attach to the conversation and OCR uses tesseract) · media toolset: `image` (edit, charts, cards, AI generation) and
+`video` (edit, build from scenes, AI clips) · containers toolset: `container` (docker/podman + compose; auto-loaded when the
+project has a Dockerfile or compose file) — plus any MCP server's tools and any OpenWebUI plugin in `plugins/`.
+
+Toolsets stay out of every request until a task needs them (the model loads one with the tiny `load_tools` tool), so a
+plain coding session doesn't pay for ~1,900 tokens of image, video and container instructions on every turn.
+`toolsets = "all"` in `[settings]` keeps them all loaded.
 
 Code navigation from a local symbol index (Python via `ast`, regex outlines for JS/TS, Go, Rust, Java/Kotlin/C#, C/C++,
 Ruby, PHP, shell, Lua — or exact tree-sitter ranges for 30+ languages with the `code` extra,

@@ -215,8 +215,9 @@ def missing_advice(findings: list, cfg) -> list[str]:
 
 # ---------------------------------------------------------------- the wizard
 
-def run(cwd: str, ask=input, say=print, interactive: bool | None = None, network: bool = True) -> dict:
+def run(cwd: str, ask=None, say=print, interactive: bool | None = None, network: bool = True) -> dict:
     """The whole flow. Returns what happened (for /import and tests): {"found": n, "applied": [...], "default": name}."""
+    ask = ask or input        # looked up now, so a patched builtins.input (tests, wrappers) is honoured
     interactive = sys.stdin.isatty() if interactive is None else interactive
     say("Welcome to hexiel — setup (Enter keeps the default on every question)\n")
     fresh = not CONFIG_FILE.exists()

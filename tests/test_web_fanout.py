@@ -232,3 +232,23 @@ def test_real_stalled_socket_does_not_hold_up_a_real_tab(tmp_path, monkeypatch):
     got, left = asyncio.run(go())
     assert got == list(range(300))
     assert left == 1                                          # the stalled one was dropped
+
+
+def test_views_get_a_tick_while_a_turn_runs_and_none_when_idle(tmp_path, monkeypatch):
+    monkeypatch.setattr(WebState, "TICK_SECONDS", 0.02)
+
+    async def go():
+        state = WebState(make_session(tmp_path))
+        ws = FakeWS()
+        state.attach(ws)
+        keep = asyncio.create_task(state.keepalive(None))
+        await asyncio.sleep(0.1)
+        idle_ticks = sum(f["t"] == "tick" for f in ws.got)
+        state.busy = True
+        await asyncio.sleep(0.12)
+        busy_ticks = sum(f["t"] == "tick" for f in ws.got)
+        keep.cancel()
+        return idle_ticks, busy_ticks
+    idle_ticks, busy_ticks = asyncio.run(go())
+    assert idle_ticks == 0
+    assert busy_ticks >= 2

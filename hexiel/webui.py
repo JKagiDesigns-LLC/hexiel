@@ -104,6 +104,10 @@ class WebState:
     OUTBOX_MAX = 4000
     SEND_TIMEOUT = 10.0
     BEHIND_CODE = 4002
+    # While a turn runs, every view gets a tiny {"t": "tick"} this often: a tool that works for minutes without
+    # output is then still visibly alive, so the phone app doesn't mistake the quiet for a dead socket and
+    # reconnect. Views that don't know the frame ignore it.
+    TICK_SECONDS = 20.0
 
     def __init__(self, session: Session, driver=None) -> None:
         self.session = session
@@ -256,6 +260,19 @@ class WebState:
                 for viewer in list(self.clients.values()):
                     self._offer(viewer, payload)
                 await asyncio.sleep(0)     # let the senders run, so a long burst can't fill a healthy view's outbox
+
+    async def keepalive(self, app) -> None:
+        """Event-loop task: a tick to every view every TICK_SECONDS while a turn is running."""
+        tick = json.dumps({"t": "tick"})
+        while True:
+            await asyncio.sleep(self.TICK_SECONDS)
+            try:
+                running = self.is_busy()
+            except Exception:  # noqa: BLE001 - a status probe must never end the loop
+                running = False
+            if running:
+                for viewer in list(self.clients.values()):
+                    self._offer(viewer, tick)
 
     @staticmethod
     def _merge_text(batch: list) -> list:
@@ -580,8 +597,11 @@ def make_app(session: Session, driver=None) -> web.Application:
 
     async def start_drain(app):
         app["drain_task"] = asyncio.create_task(state.drain(app))
+        app["keepalive_task"] = asyncio.create_task(state.keepalive(app))
 
     async def stop_drain(app):
+        if app.get("keepalive_task"):
+            app["keepalive_task"].cancel()
         state.queue.put(None)          # unblock the executor get so it can exit
         task = app.get("drain_task")
         if task:

@@ -95,6 +95,36 @@ def test_runaway_output_guard():
     assert not _degenerate("=" * 30)          # a short separator line is fine
 
 
+def test_runaway_tool_call_batch_is_dropped_before_it_runs(tmp_path):
+    from hexiel.session import DEGENERATE_CALLS_HELP, _degenerate_calls
+    call = {"name": "bash", "arguments": {"command": "mvn -q compile"}}
+    looped = [dict(call, id=f"c{i}") for i in range(12)]
+    fanout = [{"id": f"r{i}", "name": "read", "arguments": {"path": f"f{i}.py"}} for i in range(12)]
+    assert _degenerate_calls(looped)                    # the same call repeated: a model loop
+    assert not _degenerate_calls(fanout)                # a real fan-out is different jobs
+    assert not _degenerate_calls(looped[:4])            # a few repeats are not a loop
+
+    s = session(tmp_path)
+
+    class Looping:
+        def stream(self, *a, **k):
+            yield ("assistant", {"role": "assistant", "content": "", "tool_calls": looped})
+            yield ("done", {})
+
+    out = s._stream_once(Looping(), [])
+    assert out == {"role": "assistant", "content": ""}
+    assert s._provider_error == DEGENERATE_CALLS_HELP and s._error_recoverable
+    assert s.messages == []                             # not one copy of the call ran
+
+    class Healthy:
+        def stream(self, *a, **k):
+            yield ("assistant", {"role": "assistant", "content": "ok", "tool_calls": fanout[:2]})
+            yield ("done", {})
+
+    healthy = session(tmp_path)
+    assert len(healthy._stream_once(Healthy(), [])["tool_calls"]) == 2
+
+
 def test_syntax_check_after_write(tmp_path):
     s = session(tmp_path)
     s.checkpoints.append([])

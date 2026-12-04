@@ -93,12 +93,34 @@ DEGENERATE_HELP = (
     "the model's output degenerated into a repeating pattern, so hexiel stopped it. This is "
     "usually a model-server problem (e.g. flash attention on some GPUs/iGPUs, or a context "
     "longer than the server's limit) — try /compact, restarting the model server, or /model")
+DEGENERATE_CALLS_HELP = (
+    "the model looped on the tool-call channel: one reply held the same tool call many times over, so "
+    "hexiel stopped it before running the batch. This is a model-server problem, not something to retry "
+    "as-is — hexiel moves to the next model; if it keeps happening, use /model or /compact")
 
 
 def _degenerate(tail: str) -> bool:
     """A short unit repeated 40+ times at the end of the output (e.g. '#!#!#!…')."""
     import re as _re
     return bool(_re.search(r"(.{1,8}?)\1{39,}$", tail, _re.S)) and len(set(tail[-200:])) <= 8
+
+
+def _degenerate_calls(calls: list) -> bool:
+    """A reply whose tool-call channel looped: one identical call repeated many times in a single batch.
+
+    A model that degenerates on tool calls does not stream text, so the `_degenerate` text guard never
+    sees it; without this the whole batch runs (e.g. 150 copies of the same compile command), which looks
+    like hexiel hanging. Legitimate fan-out is made of different jobs, so a repeated signature is the tell."""
+    if len(calls) < 8:
+        return False
+    seen: dict = {}
+    for call in calls:
+        try:
+            sig = (call.get("name"), json.dumps(call.get("arguments"), sort_keys=True, default=str))
+        except (TypeError, ValueError):
+            sig = (call.get("name"), str(call.get("arguments")))
+        seen[sig] = seen.get(sig, 0) + 1
+    return max(seen.values()) >= 5
 
 
 # ---------------------------------------------------------------- tool calls written as plain text
@@ -1694,6 +1716,11 @@ class Session:
                         reasoning.append(payload[0])
                 elif event == "assistant":
                     final = payload[0]
+                    if _degenerate_calls(final.get("tool_calls") or []):
+                        # a looping tool-call batch: drop it here, before a single call runs
+                        self._provider_error = DEGENERATE_CALLS_HELP
+                        self._error_recoverable = True
+                        return {"role": "assistant", "content": ""}
                 elif event == "done":
                     usage = payload[0]
                     if usage:

@@ -151,6 +151,8 @@ def is_on(session) -> bool:
         return False
     if getattr(session, "parent_id", "") or getattr(session, "internal", False):
         return False
+    if getattr(session, "_chat_answer", False):    # the router's tool-less chat reply: no lead rules, no tools
+        return False
     return any(t.name == "task" for t in session.tools)
 
 

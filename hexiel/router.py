@@ -234,6 +234,7 @@ def _answer_once(session, mc) -> str:
     prev_mc, prev_system = session.model_config, session.system_prompt
     prev_override = getattr(session, "_provider_override", None)
     session.model_config, session.system_prompt = mc, prev_system + CHAT_NOTE
+    session._chat_answer = True                # orchestrate's lead rules ("delegate with task") don't apply to a tool-less reply
     session._provider_override = None          # a failover provider belongs to the main model, never to this router model
     try:
         try:
@@ -253,10 +254,11 @@ def _answer_once(session, mc) -> str:
             return "fail"
         content = assistant.get("content") or ""
         from .session import _text_tool_call
-        if ESCALATE_KEY in content or _wants_tools(content) \
-                or (not assistant.get("tool_calls") and _text_tool_call(content, session.tools) is not None):
-            # the chat model knew better than the router (or wrote a tool call of its own as
-            # text): this needs tools — the full turn runs next
+        if assistant.get("tool_calls") or ESCALATE_KEY in content or _wants_tools(content) \
+                or _text_tool_call(content, session.tools) is not None:
+            # the chat model knew better than the router: it called a tool anyway (local servers
+            # parse tool calls even when none are offered — stored, that call never ran and the
+            # turn ended silently), wrote one as text, or said it needs tools — the full turn runs next
             session.on_event("note", "⏫ needs tools — handing it to the main model, no resend needed")
             return "escalate"
         session.messages.append(assistant)
@@ -267,6 +269,7 @@ def _answer_once(session, mc) -> str:
         session.model_config = prev_mc
         session._provider_override = prev_override
         session.system_prompt = prev_system
+        session._chat_answer = False
         session.active_model = ""
         session.on_event("model_active")
 

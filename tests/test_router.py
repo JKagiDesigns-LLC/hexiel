@@ -377,3 +377,43 @@ def test_the_router_prompt_sends_live_questions_to_small(env):
     assert "LIVE" in router.ROUTE_SYSTEM.upper()
     assert "weather" in router.ROUTE_SYSTEM.lower()
     assert "look something up" in router.ROUTE_SYSTEM.lower()
+
+
+class ToolCallingFake:
+    """A local server that parses a tool call out of the reply even though no tools were offered."""
+
+    def __init__(self, systems: list):
+        self.systems = systems
+
+    def stream(self, messages, system, tools, **kw):
+        self.systems.append(system)
+        call = {"id": "c1", "name": "bash", "arguments": {"command": "curl jenkins/api/json"}}
+        yield ("assistant", {"role": "assistant", "content": "", "tool_calls": [call]})
+        yield ("done", {"prompt_tokens": 900, "completion_tokens": 35})
+
+
+def test_a_chat_reply_that_calls_a_tool_escalates_instead_of_ending_silently(env, monkeypatch):
+    s, events = env
+    classify_script(monkeypatch, "chat")
+    systems = []
+    monkeypatch.setattr(llm, "make_provider", lambda mc, settings: ToolCallingFake(systems))
+    mc, handled = router.route_turn(s, "status?", None, False)
+    assert not handled and mc is GMK             # the main model runs it, with tools
+    assert any("no resend" in n for n in notes(events))
+    # the never-run call is not stored: no dangling tool call in the history
+    assert not any(m.get("tool_calls") for m in s.messages)
+
+
+def test_a_chat_answer_never_carries_the_orchestrate_lead_rules(env, monkeypatch):
+    from hexiel import orchestrate
+    s, events = env
+    s.agent_mode = "orchestrate"
+    s.tools = list(s.tools) + [type("T", (), {"name": "task", "description": "", "parameters": {},
+                                             "readonly": False})()]
+    assert orchestrate.is_on(s)                  # a normal request from this chat gets the lead rules
+    classify_script(monkeypatch, "chat")
+    systems = []
+    monkeypatch.setattr(llm, "make_provider", lambda mc, settings: ToolCallingFake(systems))
+    router.route_turn(s, "status?", None, False)
+    assert systems and all("Orchestrate mode" not in sy for sy in systems)
+    assert orchestrate.is_on(s)                  # restored after the chat reply

@@ -27,6 +27,7 @@ def test_dry_and_the_change_workflow_are_stated():
 def test_the_rules_that_must_survive_the_rewrite_are_still_there():
     t = prompt.BASE_PROMPT
     assert "git push" in t and "todo" in t and "memory" in t and "Defensive" in t and "load_tools" in t
+    assert "Always answer in English" in " ".join(t.split())
 
 
 def test_full_prompt_still_assembles(tmp_path):

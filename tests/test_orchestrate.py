@@ -102,6 +102,12 @@ def test_lead_gets_a_small_toolset_and_the_lead_prompt(tmp_path):
     assert any(t.name == "grep" for t in s.tools)             # still there for the subagents
 
 
+def test_lead_can_look_at_images_itself(tmp_path):
+    # the user's screenshots are in the lead's chat, not a subagent's: without these it reached for a broken MCP
+    offered = _offered(_lead(tmp_path))
+    assert {"view_image", "describe_image", "render"} <= offered
+
+
 def test_solo_mode_offers_everything_without_the_lead_prompt(tmp_path):
     s = _lead(tmp_path, 'agent_mode = "solo"')
     offered = _offered(s)

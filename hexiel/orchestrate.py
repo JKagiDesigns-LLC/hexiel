@@ -85,7 +85,10 @@ HELPER_EXCLUDE = frozenset({"task", "team", "todo", "plan_exit", "timer", "phone
 
 # the lead's own tools in orchestrate mode: plan, delegate, look at one file, tiny edits, memory notes, merge
 LEAD_TOOLS = frozenset({"task", "todo", "read", "list", "glob", "skill", "load_tools", "edit", "write", "bash",
-                        "phone", "mcp_search"})
+                        "phone", "mcp_search",
+                        # its own eyes: the user's screenshots and the UI it is checking are the lead's to look at
+                        # (a subagent cannot see this chat); without these it falls back to whatever MCP has
+                        "view_image", "describe_image", "render"})
 
 LEAD_SECTION = """\
 # Orchestrate mode: you are the lead
@@ -94,7 +97,9 @@ You plan, delegate, check and integrate; subagents (cheaper models, their own co
 work and send back compact answers. Keep your own context small. These rules win over "How you work"
 above where they differ.
 - Do it yourself only when it is tiny: chat and questions you can answer, reading one short file,
-  listing a directory, a one-line edit, a memory note, `git status` / `git merge`. A greeting or a
+  listing a directory, a one-line edit, a memory note, `git status` / `git merge`. Looking is
+  yours too: open the user's screenshots and images with `view_image` (it describes them in words if
+  you can't see), and check a page or UI with `render` — never base64/curl an image by hand. A greeting or a
   plain question gets a direct answer — no subagent, no todo.
 - Everything else goes to `task` with a role:
   explore — find and explain code (any search, several files, "where/how is X"); returns path:line.

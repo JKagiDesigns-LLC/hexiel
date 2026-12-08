@@ -117,3 +117,33 @@ def test_get_reports_source_and_default(tmp_path):
     prompt_edit.save(s, "EDITED", "session")
     info = prompt_edit.get(s)
     assert info["source"] == "session" and info["text"] == "EDITED"
+
+
+def real_default() -> str:
+    from hexiel import prompt
+    return prompt.build_system_prompt("/tmp", "", "")
+
+
+def test_an_override_saved_before_the_language_rule_still_gets_it(tmp_path):
+    """A session or directory override written before the default grew a rule keeps
+    working: the default's top rules ride in front of it (nothing else is touched)."""
+    s = session(tmp_path)
+    s.system_prompt = real_default()            # what build_session built before startup(): the current default
+    prompt_edit.startup(s, {"system_prompt": "USER-RULES\n\n## Mine\ntheir own text"})
+    assert s.system_prompt.endswith("USER-RULES\n\n## Mine\ntheir own text")
+    assert "Always answer in English" in s.system_prompt
+    # shown by /prompt too, so an edit starts from what the model really sees
+    assert prompt_edit.get(s)["text"] == s.system_prompt
+
+
+def test_an_edit_that_keeps_the_top_rules_is_not_duplicated(tmp_path):
+    s = session(tmp_path)
+    s.system_prompt = s.base_prompt = real_default()
+    rules = prompt_edit.base_rules(s)
+    assert "Always answer in English" in rules
+    prompt_edit.save(s, rules + "\n\nmy extra rule", "session", carry_base_rules=True)
+    assert s.system_prompt.count("You are hexiel") == 1
+    # an edit that starts from the default keeps the rules even if typed without them
+    prompt_edit.save(s, "my extra rule", "directory", carry_base_rules=True)
+    on_disk = prompt_edit.dir_path(str(tmp_path)).read_text()
+    assert on_disk.startswith(rules) and on_disk.rstrip().endswith("my extra rule")

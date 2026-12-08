@@ -1342,7 +1342,8 @@ class Session:
             said = " ".join((assistant.get("content") or "").split())[:90]
             args = call.get("arguments") or {}
             first = next((str(v) for v in args.values() if v), "")[:60]
-            todo_mod.auto_checkpoint(self.cwd, f"{call.get('name')}({first})" + (f" — {said}" if said else ""))
+            # the call itself makes the note English; the model's words are words, never a cut-off
+            todo_mod.auto_checkpoint(self.cwd, f"{call.get('name')}({first})", said)
         except Exception:  # noqa: BLE001 - bookkeeping must never break a turn
             pass
 
@@ -1366,9 +1367,9 @@ class Session:
             return
         last = next((m.get("content", "") for m in reversed(self.messages)
                      if m.get("role") == "assistant" and m.get("content")), "")
-        note = ("done: " if turn["ok"] else "interrupted: ") + " ".join(last.split())[:150]
         try:
-            todo_mod.auto_finish(self.cwd, turn["item"], turn["ok"], note)
+            todo_mod.auto_finish(self.cwd, turn["item"], turn["ok"], last,
+                                 outcome="done" if turn["ok"] else "interrupted")
         except Exception:  # noqa: BLE001
             pass
 

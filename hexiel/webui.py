@@ -1259,7 +1259,8 @@ def make_app(session: Session, driver=None) -> web.Application:
           if data.get("action") == "reset":
               msg = prompt_edit.reset(session)
           else:
-              msg = prompt_edit.save(session, str(data.get("text", "")), data.get("scope", "session"))
+              msg = prompt_edit.save(session, str(data.get("text", "")), data.get("scope", "session"),
+                                     carry_base_rules=True)
       except (ValueError, OSError) as exc:
           return _json_response({"error": str(exc)}, 400)
       state.broadcast({"t": "status", "status": status_state(session)})

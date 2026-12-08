@@ -178,13 +178,77 @@ def action_update(args: dict, cwd: str) -> str:
     return done + ("" if remaining else " — todo complete")
 
 
+_CJK = re.compile(r"[\u2e80-\u2fff\u3040-\u30ff\u3100-\u312f\u3400-\u4dbf\u4e00-\u9fff"
+                  r"\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
+_CYRILLIC = re.compile(r"[\u0400-\u04ff]")
+HARNESS_NOTE_MAX = 200
+HARNESS_UNTRANSLATED = "[untranslated prose removed — this note is written in English]"
+
+
+def _non_latin(text: str) -> bool:
+    return bool(_CJK.search(text) or _CYRILLIC.search(text))
+
+
+def harness_note(prefix: str, detail: str, previous: str = "") -> str:
+    """A checkpoint note built by the harness (not the model), kept plain English.
+
+    `prefix` is harness text and always English ("done: ", "grep(x)"). `detail` is a
+    slice of the model's own words, so it may arrive in any script the user cannot
+    read; it is kept only while it keeps Latin letters, word by word up to the cap.
+    A detail with none of them is dropped rather than cut short, and if nothing of
+    the new note survives, the previous checkpoint stands. An older note that still
+    carries non-Latin prose is rewritten on sight. Returns '' only when both the new
+    note and the previous one are empty."""
+    def cut(words: list[str]) -> list[str]:
+        kept: list[str] = []
+        length = 0
+        for word in words:
+            add = len(word) + (1 if kept else 0)
+            if length + add > HARNESS_NOTE_MAX:
+                if not kept:
+                    kept = [word[:HARNESS_NOTE_MAX]]
+                break
+            kept.append(word)
+            length += add
+        return kept
+
+    def english_words(text: str) -> str:
+        words = [w for w in text.split(" ") if re.search(r"[A-Za-z]", w) and not _non_latin(w)]
+        kept = cut(words)
+        if kept and joined_prefix:
+            # a slice of the model's own words about the same thing must not repeat the outcome
+            head = (joined_prefix[:-1].lower() if joined_prefix.lower().endswith(":") else joined_prefix.lower())
+            if kept[0].lower() in (head, joined_prefix.lower()) and len(kept) > 1:
+                kept = kept[1:]
+        return " ".join(kept)
+
+    def join(head: str, body: str) -> str:
+        if not head:
+            return body
+        if not body:
+            return head
+        return f"{head} {body}" if head.endswith(":") else f"{head} — {body}"
+
+    joined_prefix = " ".join(str(prefix).split())
+    detail = " ".join(str(detail).split())
+    previous = previous if HARNESS_UNTRANSLATED not in previous else ""
+    kept = english_words(previous)
+    english = english_words(detail)
+    if english:
+        return join(prefix, english)
+    if not prefix:
+        return kept          # nothing new to say: the old checkpoint stands, nothing added to it
+    # an outcome with nothing readable to add: the earlier checkpoint stays after the outcome
+    return join(prefix, kept) if kept else f"{prefix} {HARNESS_UNTRANSLATED}"
+
+
 def action_left_off(args: dict, cwd: str) -> str:
-    title, _, items = read_todos(cwd)
+    title, previous, items = read_todos(cwd)
     if not title and not items:
         return "error: no todo list yet"
-    note = args["note"].strip()
-    _write(cwd, title, note[:200], items)
-    return f"where-we-left-off updated: {note[:200]}"
+    note = harness_note(args["note"], "", previous)
+    _write(cwd, title, note, items)
+    return f"where-we-left-off updated: {note}"
 
 
 def action_list(args: dict, cwd: str) -> str:
@@ -305,17 +369,24 @@ def auto_track(cwd: str, request: str) -> str | None:
     return text
 
 
-def auto_checkpoint(cwd: str, note: str) -> None:
-    """Refresh the where-we-left-off line (only when a todo list exists)."""
-    title, _, items = read_todos(cwd)
+def auto_checkpoint(cwd: str, prefix: str, detail: str = "") -> None:
+    """Refresh the where-we-left-off line (only when a todo list exists).
+    `detail` is a slice of the model's own words (any language): the note keeps the
+    English `prefix` and only the English words of the detail (see harness_note)."""
+    title, previous, items = read_todos(cwd)
     if items:
-        _write(cwd, title, " ".join(note.split())[:200], items)
+        kept = harness_note(prefix, detail, previous)
+        if kept and kept != previous:
+            _write(cwd, title, kept, items)
 
 
-def auto_finish(cwd: str, item_text: str, ok: bool, note: str) -> None:
-    title, _, items = read_todos(cwd)
+def auto_finish(cwd: str, item_text: str, ok: bool, note: str, outcome: str | None = None) -> None:
+    title, previous, items = read_todos(cwd)
     for item in items:
         if item.text == item_text:
             item.state = "x" if ok else "~"
-    _write(cwd, title, " ".join(note.split())[:200], items)
+    outcome = outcome or ("done" if ok else "interrupted")
+    kept = harness_note(f"{outcome}:", note, previous)
+    if kept:
+        _write(cwd, title, kept, items)
 

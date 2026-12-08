@@ -49,6 +49,23 @@ def source_of(session) -> str | None:
     return None
 
 
+def _built_default() -> str:
+    """A full default prompt, built here with no skills or toolchain (used only to
+    find the base rules every default carries)."""
+    from . import prompt as prompt_mod
+    return prompt_mod.build_system_prompt("", "", "")
+
+
+def base_rules(session) -> str:
+    """The base rules an override must not lose: the session's own default when it has
+    one, else a fresh build (so a session built with some other prompt still gets them).
+    Only a hexiel default carries rules; a session with any other prompt keeps its own."""
+    from .prompt import top_rule_block
+    if getattr(session, "base_prompt", None):
+        return top_rule_block(session.base_prompt)
+    return top_rule_block(_built_default())
+
+
 def default_prompt(session) -> str:
     """What build_system_prompt would produce right now (used on/for reset)."""
     text = getattr(session, "base_prompt", None)
@@ -63,20 +80,27 @@ def default_prompt(session) -> str:
 
 def get(session) -> dict:
     """What the /prompt modal shows: the current text and where it comes from."""
-    return {"source": source_of(session) or "default", "text": session.system_prompt,
-            "default": default_prompt(session)}
+    default = default_prompt(session)
+    return {"source": source_of(session) or "default",
+            "text": carry_language_rule(session.system_prompt, base_rules(session)),
+            "default": default}
 
 
 # ---------------------------------------------------------------- changing
 
-def save(session, text: str, scope: str) -> str:
+def save(session, text: str, scope: str, carry_base_rules: bool = False) -> str:
     """Store the edited prompt in `scope` ("session" | "directory" | "global")
-    and make it live right away (the model sees it on its next step)."""
+    and make it live right away (the model sees it on its next step).
+    carry_base_rules=True prepends the top rules block shown in the editor, so an edit
+    that starts from the default keeps the reply-language rule and the like."""
     path = {"directory": lambda: dir_path(session.cwd), "global": lambda: global_path()}.get(scope)
     if scope != "session" and path is None:
         raise ValueError("scope must be 'session', 'directory' or 'global'")
     if not str(text).strip():
         raise ValueError("the system prompt can't be empty — use Reset to go back to the default")
+    rules = base_rules(session)
+    if carry_base_rules and rules and not str(text).startswith(rules):
+        text = rules + "\n\n" + str(text).strip()
     if path is not None:
         try:
             path().parent.mkdir(parents=True, exist_ok=True)
@@ -133,8 +157,25 @@ def startup(session, resumed: dict | None) -> None:
                 text, source = found.strip(), scope
                 break
     if text and source != "default":
-        session.system_prompt = text
+        session.system_prompt = carry_language_rule(text, base_rules(session))
         session.prompt_override = source
+
+
+LANGUAGE_MARK = "answer in english"        # matched on whitespace-flattened, lower-cased text
+
+
+def _flatten(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def carry_language_rule(text: str, rules: str) -> str:
+    """An override saved before the default grew a base rule keeps working: the base
+    rules (the "you are hexiel…" paragraph, where the reply-language rule lives) are
+    put in front of the override. Nothing is attached when the override already states
+    it, or when the rules lack it."""
+    if not rules or LANGUAGE_MARK not in _flatten(rules) or LANGUAGE_MARK in _flatten(text):
+        return text
+    return rules + "\n\n" + text
 
 
 # ---------------------------------------------------------------- session payload (session.py calls back)

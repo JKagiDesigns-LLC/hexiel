@@ -116,6 +116,13 @@ change; a bug fix gets a test that fails without it.
 """
 
 
+def top_rule_block(prompt_text: str) -> str:
+    """The top rules block of a built system prompt — everything before the first
+    "## " heading — or "" when there is none (an edited prompt of its own shape)."""
+    head = prompt_text.split("\n## ", 1)[0].strip()
+    return head if head.startswith("You are hexiel") else ""
+
+
 def _git_state(cwd: str) -> str:
     try:
         branch = subprocess.run(["git", "-C", cwd, "branch", "--show-current"],

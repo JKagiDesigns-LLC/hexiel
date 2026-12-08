@@ -2757,7 +2757,7 @@ class HexielTUI(App):
                 return
             kind, scope, text = result
             try:
-                self.add_note(prompt_edit.save(self.session, text, scope)
+                self.add_note(prompt_edit.save(self.session, text, scope, carry_base_rules=True)
                               if kind == "save" else prompt_edit.reset(self.session))
             except ValueError as exc:
                 self.add_note(f"⚠ {exc}")

@@ -67,6 +67,46 @@ def test_interrupted_task_stays_in_progress(tmp_path, monkeypatch):
     assert left_off.startswith("interrupted: Starting the migration")
 
 
+def test_checkpoint_stays_english_whichever_language_the_model_answers_in(tmp_path, monkeypatch):
+    """The checkpoint is a slice of the model's reply, and the user reads that line:
+    a non-English reply leaves an English note, never a half-cut foreign one."""
+    steps = [{"role": "assistant", "content": "", "tool_calls": [call(1), call(2)]},
+             {"role": "assistant", "content": "More.", "tool_calls": [call(3)]},
+             {"role": "assistant", "content": "两个后续事项均已完成、验证并推送。作业备注编辑器 — `PATCH` /api/v1/crm/shoots"}]
+    s = fake_session(tmp_path, monkeypatch, steps)
+    s.run_turn("shootshelf: job notes and enquiry date")
+    first = todo_mod.read_todos(str(tmp_path))[1]
+    assert not todo_mod._non_latin(first)
+    assert first.startswith("done: ") and "PATCH" in first     # the readable names in the reply survive
+
+    steps = [{"role": "assistant", "content": "", "tool_calls": [call(1), call(2)]},
+             {"role": "assistant", "content": "More.", "tool_calls": [call(3)]},
+             {"role": "assistant", "content": "все проверки прошли успешно"}]
+    s = fake_session(tmp_path, monkeypatch, steps)
+    s.run_turn("shootshelf: api tests")
+    left_off = todo_mod.read_todos(str(tmp_path))[1]
+    assert not todo_mod._non_latin(left_off)
+    # nothing readable in the new reply: the tool that just finished carries the checkpoint, still English
+    assert left_off.startswith("done: grep(") and not todo_mod._non_latin(left_off)
+
+
+def test_harness_notes_cut_at_a_word_and_are_english():
+    note = todo_mod.harness_note("done:", "word " * 60)
+    assert note.startswith("done: word") and note.endswith("word")
+    assert len(note) <= todo_mod.HARNESS_NOTE_MAX + 20
+    assert todo_mod.harness_note("done:", "两个后续事项") == f"done: {todo_mod.HARNESS_UNTRANSLATED}"
+    mixed = todo_mod.harness_note("grep(pattern)", "fixed the `grep` loop 两个后续事项")
+    assert not todo_mod._non_latin(mixed) and mixed == "grep(pattern) — fixed the `grep` loop"
+    # an older line contaminated by a previous version is rewritten on the next write
+    refreshed = todo_mod.harness_note("grep(x)", "所有检查通过", "done: 两个后续事项 已推送到 origin/main")
+    assert not todo_mod._non_latin(refreshed) and "origin/main" in refreshed
+    # the model's own outcome word is not printed twice
+    assert todo_mod.harness_note("done:", "done: shipped it") == "done: shipped it"
+    # a note with nothing readable is never left as a bare outcome
+    assert todo_mod.harness_note("grep(x)", "все проверки", "推送到 3c1049b") == "grep(x) — 3c1049b"
+    assert todo_mod.harness_note("", "") == ""
+
+
 def test_durable_facts_become_deduped_memory(tmp_path):
     summary = """## Current State
 done
@@ -100,4 +140,4 @@ def test_quick_question_keeps_existing_checkpoint(tmp_path, monkeypatch):
     steps = [{"role": "assistant", "content": "x", "tool_calls": [call(1)]},
              {"role": "assistant", "content": "it's in README"}]
     fake_session(tmp_path, monkeypatch, steps).run_turn("where is the README?")
-    assert todo_mod.read_todos(str(tmp_path))[1] == "halfway through step 3"
+    assert todo_mod.read_todos(str(tmp_path))[1].startswith("halfway through step 3")   # kept, not overwritten

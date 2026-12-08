@@ -452,6 +452,18 @@ class WebState:
                  else json.dumps(args, indent=2)[:1400])
         holder["frame"] = {"t": "approval", "id": request_id, "tool": titles.get(tool_name, tool_name),
                            "args": shown}
+        # A git commit/push carries a summary the page can expand into the diff (read here, off the event loop).
+        from . import commitview
+        try:
+            info = commitview.summary(tool_name, args, self.session.cwd)
+        except Exception:  # noqa: BLE001 - a failed preview must never block the question
+            info = None
+        if info:
+            panel = commitview.diff_panel(info)
+            if len(panel) > 12000:                       # a phone frame stays small; the terminal has it all
+                panel = panel[:12000] + "\n[preview truncated — run hexiel in the terminal for the full diff]"
+            holder["frame"]["commit"] = {"summary": commitview.headline(info, max_files=30),
+                                         "diff": panel}
         self.broadcast(holder["frame"])
         # Like the terminal, wait for an answer however long you are away (a reconnecting browser is shown the
         # prompt again); only Stop gives up. A silent timeout used to deny the step while nobody was looking.

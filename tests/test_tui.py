@@ -380,6 +380,35 @@ def test_plan_approval_text_with_brackets_is_literal(tmp_path):
     assert "fix [x]" in run(go()) and "\\[" not in run(go())
 
 
+def test_commit_approval_hides_the_diff_until_asked(tmp_path):
+    from hexiel.tui import ApproveScreen
+
+    async def go():
+        app = make_app(tmp_path)
+        async with app.run_test(size=(110, 40)) as pilot:
+            screen = ApproveScreen("bash", "git commit in /repo\n1 changed file(s):\n  M  a.txt",
+                                   "Bash(git commit:*)",
+                                   diff="staged changes (git diff --cached)\n\n+added line")
+            app.push_screen(screen)
+            await pilot.pause(0.4)
+            before = str(app.screen.query_one("#approve-args").content)
+            await pilot.press("d")
+            await pilot.pause(0.2)
+            during = str(app.screen.query_one("#approve-args").content)
+            label = str(app.screen.query_one("#btn-diff").label)
+            await pilot.press("d")
+            await pilot.pause(0.2)
+            after = str(app.screen.query_one("#approve-args").content)
+            app.screen.action_no()
+            await pilot.pause(0.2)
+            return before, during, after, label
+    before, during, after, label = run(go())
+    assert "M  a.txt" in before and "added line" not in before
+    assert "+added line" in during
+    assert "M  a.txt" in after
+    assert "Summary" in label
+
+
 def test_notes_and_errors_with_brackets_do_not_crash(tmp_path):
     async def go():
         app = make_app(tmp_path)

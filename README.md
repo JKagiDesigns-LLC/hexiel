@@ -172,6 +172,10 @@ approval prompts, hexiel's todo list as the plan, Ask/Auto modes, its own MCP se
 - **Recall** (`↑` / `↓`): step back through the last 25 things you sent this session —
   attachments and all, since they're named in the text; `↓` past the newest returns
   to what you were typing.
+- **Sidequest** (`/sidequest`, or `/sidequest <question>`): step away into a throwaway
+  context for something unrelated. The chat you left is saved and replayed untouched
+  when you run `/sidequest` again; the detour is never saved, so it can't leak into
+  `-c` or the current context.
 - **Reading history:** scroll up while hexiel works and it never yanks you back down;
   a floating **↓ scroll to bottom** tag returns you to the newest messages (scrolling
   back down by hand does the same).
@@ -190,7 +194,9 @@ approval prompts, hexiel's todo list as the plan, Ask/Auto modes, its own MCP se
   `Ctrl+C` stops a turn — double-tapping `Esc` also stops the current task
   (handy when `Ctrl+C` reads as "close").
 - **Approvals:** edits and commands ask first (`y` / `a`lways / `n`); `/auto`
-  goes hands-free.
+  goes hands-free. A `git commit` (or push) approval shows what would be recorded —
+  the changed files and stat line — and `d` expands the diff (staged, or what `-a`
+  would stage) before you answer.
 - **System prompt, yours:** `/prompt` shows the prompt the model is working from
   and lets you edit it, in the terminal and the browser. Save it for this session,
   this directory (`<project>/.hexiel/system-prompt.md`, shared with the repo) or
@@ -273,7 +279,8 @@ TUI/browser: `/knowledge` and `/knowledge sync`. Full guide: **[docs/KNOWLEDGE.m
 ### Browser UI
 
 `hexiel --serve` runs the same agent in a browser (with the same `/` command menu and live model picker): streamed markdown, tool-call
-cards, approval dialogs, model picker, ⚙ settings, context gauge, todo, memory
+cards, approval dialogs (a `git commit`/push approval lists the changed files and opens the diff on demand), model picker, ⚙ settings,
+context gauge, todo, memory
 and sessions. Local-only by default; `--host 0.0.0.0` prints a loud warning
 (anyone who can reach the port can run commands on your machine).
 

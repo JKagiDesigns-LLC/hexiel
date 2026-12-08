@@ -149,28 +149,33 @@ class ApproveScreen(ModalScreen):
     """Yes / Always / No modal for non-readonly tool calls."""
 
     BINDINGS = [("y", "yes", "Yes"), ("n", "no", "No"), ("a", "always", "Always"),
-                ("escape", "no", "No")]
+                ("d", "toggle_diff", "Diff"), ("escape", "no", "No")]
 
     TITLES = {"delegate": "Plan this with the strong model?", "delegate-plan": "Run this plan?",
               "plan_exit": "Build this plan?"}
 
-    def __init__(self, tool_name: str, args_preview: str, always_rule: str = "") -> None:
+    def __init__(self, tool_name: str, args_preview: str, always_rule: str = "",
+                 diff: str = "") -> None:
         super().__init__()
         self._tool_name = tool_name
         self._args_preview = args_preview
         self._always_rule = always_rule
+        self._diff = diff                 # a git commit/push diff, shown only on request
+        self._showing_diff = False
         self.result: str | None = None
         self.done = threading.Event()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="approve-box"):
             yield Label(f"[b]{self.TITLES.get(self._tool_name) or f'Allow {self._tool_name}?'}[/b]")
-            if self._tool_name in self.TITLES:       # a whole plan: let it scroll instead of clipping it
+            if self._diff or self._tool_name in self.TITLES:      # let a plan or a commit summary scroll
                 with VerticalScroll(id="approve-scroll"):
                     yield Static(self._args_preview, id="approve-args", markup=False)
             else:
                 yield Static(self._args_preview, id="approve-args", markup=False)
             with Horizontal(id="approve-buttons"):
+                if self._diff:
+                    yield Button("Diff  \\[d]", id="btn-diff")
                 yield Button("Yes  \\[y]", variant="primary", id="btn-yes")
                 yield Button(f"Always allow {self._always_rule.replace('[', chr(92) + '[')}  \\[a]"
                              if self._always_rule else "Always allow  \\[a]", id="btn-always")
@@ -182,8 +187,21 @@ class ApproveScreen(ModalScreen):
         self.dismiss(verdict)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn-diff":
+            self.action_toggle_diff()
+            return
         verdict = {"btn-yes": "yes", "btn-always": "always", "btn-no": "no"}[event.button.id]
         self._finish(verdict)
+
+    def action_toggle_diff(self) -> None:
+        """Swap the summary for the commit/push diff and back (the diff is fetched before the modal opens)."""
+        if not self._diff:
+            return
+        self._showing_diff = not self._showing_diff
+        self.query_one("#approve-args", Static).update(
+            self._diff if self._showing_diff else self._args_preview)
+        button = self.query_one("#btn-diff", Button)
+        button.label = "Summary  \\[d]" if self._showing_diff else "Diff  \\[d]"
 
     def action_yes(self) -> None:
         self._finish("yes")
@@ -970,6 +988,9 @@ class StatusLine(Static):
             activity = getattr(self.app, "activity", None)        # during a turn the activity line already draws the bar
             tests = "" if getattr(activity, "display", False) else testrun_mod.summary(int(time.time() * 2), 12)
             segments = [(f"[b {GOLD}]{timer}[/]", timer)] if timer else []      # first: it is what you're watching
+            if getattr(self.app, "_sidequest", None) is not None:
+                segments.insert(0, (f"[b {YELLOW}]SIDEQUEST[/] [{MUTED}]/sidequest: back[/]",
+                                    "SIDEQUEST /sidequest: back"))
             if tests:
                 segments.insert(0, (f"[b {GOLD}]{tests}[/]", tests))
             segments += [
@@ -1122,6 +1143,8 @@ class Sidebar(Vertical):
             mode,
             f"[{MUTED}]{'lead + subagents' if getattr(session, 'agent_mode', '') == 'orchestrate' else 'solo agent'}[/]",
         ]
+        if getattr(self.app, "_sidequest", None) is not None:
+            rows.append(f"[b {YELLOW}]sidequest[/] [{MUTED}]/sidequest: back[/]")
         if todo_line:
             rows.append(f"[{MUTED}]{fit(todo_line, inner)}[/]")
         rows += spend_rows(session.settings, inner, session.accounts_in_use())
@@ -1793,6 +1816,7 @@ class HexielTUI(App):
         self._heal = None           # active self-heal: original session, workspace, incidents
         self._heal_pending = None   # a reviewed-later fix waiting for /heal review
         self._watch = None          # active /watch: keeps reacting to AI:/AI? comments on save
+        self._sidequest = None      # a /sidequest detour: the stashed main session and its input history
         self._sidebar_forced: bool | None = None   # Ctrl+B overrides the responsive default
         self._esc_armed_at = 0.0    # Esc pressed while a task runs: a second Esc stops it
         self._chat = None           # cached widgets: query_one walks the whole DOM on every use
@@ -2090,6 +2114,7 @@ class HexielTUI(App):
             return text
         handler = {
             "help": self.cmd_help, "clear": self.cmd_clear, "compact": self.cmd_compact,
+            "sidequest": self.cmd_sidequest,
             "fork": self.cmd_fork, "share": self.cmd_share, "watch": self.cmd_watch,
             "wt": self.cmd_wt,
             "config": self.cmd_config, "update": self.cmd_update, "mcp": self.cmd_mcp,
@@ -2128,6 +2153,67 @@ class HexielTUI(App):
         self.session.messages = []
         self.session.last_usage = {}
         self.chat.remove_children()
+        self._refresh_status()
+
+    def cmd_sidequest(self, arg: str) -> None:
+        """A throwaway context for a quick detour: the live chat is saved and stashed, the detour
+        starts empty, and /sidequest again puts the original chat back exactly as it was. The
+        sidequest is never written to the sessions folder, so `-c` and the history list never see it."""
+        if self._thread and self._thread.is_alive():
+            self.add_note("finish or Ctrl+C the current turn first, then /sidequest")
+            return
+        if self._sidequest is not None:          # already away: this command is the way back
+            self._leave_sidequest()
+            return
+        old = self.session
+        from .main import build_session
+        try:
+            aside = build_session(old.cwd, None, reuse=old)   # reuse: MCP servers and tools are not started twice
+        except Exception as exc:  # noqa: BLE001 - a bad profile must not break the chat it is leaving
+            self.add_note(f"could not start a sidequest: {exc!r}")
+            return
+        # A fresh conversation, but the same model and working mode: a detour should feel like the chat
+        # you left, minus its history.
+        aside.model_config = old.model_config
+        aside.plan_mode = old.plan_mode
+        aside.review_hold = old.review_hold
+        aside.auto_approve = old.auto_approve
+        aside.guard_commits = old.guard_commits
+        aside.agent_mode = old.agent_mode
+        aside.ephemeral = True                   # Session.save writes nothing: the detour is discarded on return
+        old.save()                               # everything in the main chat is safe before we leave it
+        self._sidequest = {"session": old, "history": self._history,
+                           "hist_pos": self._hist_pos, "hist_draft": self._hist_draft}
+        self.session = aside
+        self._history, self._hist_pos, self._hist_draft = [], None, ""
+        self._tool_widgets.clear()
+        self.chat.remove_children()
+        self.replay_history()
+        self.chat.anchor()
+        self.add_note("⤳ sidequest — a separate, throwaway context. Your chat is saved and untouched; "
+                      "run /sidequest again to come back (the detour is discarded).")
+        self._refresh_status()
+        if arg:                                  # `/sidequest <question>` asks it straight away
+            self.remove_welcome()
+            self.add_user_msg(arg)
+            self.show_attachments(arg)
+            self._start_turn(arg)
+
+    def _leave_sidequest(self) -> None:
+        """Put the stashed chat back, replayed exactly as it was, and drop the detour."""
+        stash = self._sidequest
+        self._sidequest = None
+        if not stash:
+            return
+        self.session = stash["session"]
+        self._history = stash["history"]
+        self._hist_pos = stash["hist_pos"]
+        self._hist_draft = stash["hist_draft"]
+        self._tool_widgets.clear()
+        self.chat.remove_children()
+        self.replay_history()
+        self.chat.anchor()
+        self.add_note("↩ back to your chat — the sidequest was dropped, so none of it is in this context.")
         self._refresh_status()
 
     def cmd_fork(self, arg: str) -> None:
@@ -3391,6 +3477,14 @@ class HexielTUI(App):
 
     def ask_approval(self, tool_name: str, args, project=None) -> str:
         holder = {"event": threading.Event(), "result": "no"}
+        # A git commit/push gets a real preview: the changed files, the stat, and the diff on demand.
+        # Read before the modal is posted so the subprocess never runs on the UI thread.
+        from . import commitview
+        try:
+            info = commitview.summary(tool_name, args, self.session.cwd)
+            diff = commitview.diff_panel(info) if info else ""
+        except Exception:  # noqa: BLE001 - a failed preview must never block the question
+            info, diff = None, ""
 
         def show() -> None:
             self.activity.phase("approval")
@@ -3402,7 +3496,9 @@ class HexielTUI(App):
             else:
                 preview = json.dumps(args, indent=2)[:1400]
                 rule = always_rule(tool_name, args or {})
-            self.push_screen(ApproveScreen(tool_name, preview, rule),
+            if info:
+                preview = commitview.headline(info, max_files=12) + "\n\n" + preview
+            self.push_screen(ApproveScreen(tool_name, preview, rule, diff=diff),
                              callback=lambda verdict: _collect(verdict))
 
         def _collect(verdict) -> None:

@@ -76,6 +76,7 @@ BUILTIN = [
     ("model", "[name]", "pick from every model available right now (Ctrl+P), or switch by name"),
     ("models", "", "list models available on the Ollama server"),
     ("clear", "", "start a fresh conversation"),
+    ("sidequest", "[request]", "step aside into a throwaway context; /sidequest again brings you back"),
     ("fork", "[turn]", "branch this conversation into a new session file (`fork N` keeps turns 1..N)"),
     ("share", "[file]", "single-file HTML transcript of this conversation; secrets scrubbed"),
     ("watch", "[dir|off]", "stay alive: react to AI:/AI? comments as you save any file"),

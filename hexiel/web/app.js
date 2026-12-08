@@ -496,10 +496,30 @@ function sendWs(obj) {
 function showApproval(data) {
   $("#approve-tool").textContent = data.tool;
   $("#approve-args").textContent = data.args;
+  showCommitPreview(data.commit);
   $("#modal-back").classList.add("show");
   $("#modal-back").dataset.id = data.id;
   $("#approve-always").style.display = "inline-block";
 }
+
+function showCommitPreview(commit) {
+  const box = $("#approve-commit"), btn = $("#approve-diff-btn"), diff = $("#approve-diff");
+  box.hidden = !commit;
+  diff.hidden = true;
+  btn.textContent = "Show diff (d)";
+  if (!commit) return;
+  $("#approve-summary").textContent = commit.summary;
+  diff.textContent = commit.diff || "";
+  btn.hidden = !commit.diff;
+}
+
+function toggleCommitDiff() {
+  const btn = $("#approve-diff-btn"), diff = $("#approve-diff");
+  if ($("#approve-commit").hidden || btn.hidden) return;
+  diff.hidden = !diff.hidden;
+  btn.textContent = diff.hidden ? "Show diff (d)" : "Hide diff (d)";
+}
+$("#approve-diff-btn").addEventListener("click", toggleCommitDiff);
 
 function verdict(v) {
   sendWs({ t: "approve", id: Number($("#modal-back").dataset.id), verdict: v });
@@ -511,6 +531,7 @@ document.addEventListener("keydown", (ev) => {
   if ($("#modal-back").classList.contains("show")) {
     if (ev.key === "y") verdict("yes");
     if (ev.key === "n") verdict("no");
+    if (ev.key === "d") toggleCommitDiff();
     if (ev.key === "Escape") verdict("no");
   }
 });

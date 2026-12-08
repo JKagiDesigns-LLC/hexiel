@@ -734,6 +734,7 @@ class Session:
         self.compacting = False
         self.usage_by_model: dict[str, dict] = {}     # model id -> {requests, prompt, cached, completion}: what each model cost
         self.internal = False      # True for hexiel's own helper sessions (delegated steps, briefings): their prompts are not the user's
+        self.ephemeral = False     # throwaway context (/sidequest): never written to the sessions folder
         self.active_model = ""     # "model · role" while a /delegate role (planner/worker) is working; "" otherwise
         self.active_config = None  # that model's profile; meaningful only while active_model is set
         self._usage_msgs = 0       # len(messages) when the request behind last_usage was sent
@@ -2629,6 +2630,8 @@ class Session:
     # ---------------------------------------------------------------- persistence
 
     def save(self) -> None:
+        if getattr(self, "ephemeral", False):        # a /sidequest detour is temporary: it leaves no chat file behind
+            return
         sessions = Path(home_data_dir() / "sessions")
         try:
             sessions.mkdir(parents=True, exist_ok=True)

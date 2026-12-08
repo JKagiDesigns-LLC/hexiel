@@ -89,6 +89,32 @@ def test_pending_approval_survives_the_wait_and_is_replayed(state, monkeypatch):
     assert state.catch_up()["approvals"] == []
 
 
+def test_commit_approval_carries_the_summary_and_diff(state, monkeypatch):
+    from hexiel import commitview
+    monkeypatch.setattr(commitview, "summary", lambda tool, args, cwd: {
+        "what": "git commit", "repo": str(cwd), "files": ["M  a.py"], "file_count": 1,
+        "stat": "1 file changed, 1 insertion(+)", "diff": "+added\n",
+        "diff_label": "staged changes (git diff --cached)", "note": "", "commits": []})
+
+    def ask():
+        state.ask_approval("bash", {"command": "git commit -m x"})
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    for _ in range(100):
+        if state.approvals:
+            break
+        threading.Event().wait(0.02)
+    frame = state.catch_up()["approvals"][0]
+    assert frame["tool"] == "bash" and frame["args"].startswith("{")
+    assert frame["commit"]["summary"].startswith("git commit in")
+    assert "M  a.py" in frame["commit"]["summary"]
+    assert "staged changes" in frame["commit"]["diff"] and "+added" in frame["commit"]["diff"]
+    rid = frame["id"]
+    state.approvals[rid]["verdict"] = "no"
+    state.approvals[rid]["event"].set()
+    t.join(3)
+
+
 def test_long_history_is_trimmed_to_the_tail(state):
     for i in range(WebState.HISTORY_MAX + 30):
         state.session.messages.append({"role": "user", "content": f"q{i}"})

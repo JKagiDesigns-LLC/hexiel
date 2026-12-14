@@ -141,6 +141,7 @@ _TASK_KEEP_CHARS = 200_000        # a task's buffer caps here; the tasks tool ca
 MAX_TASKS = 12
 _TIMEOUT_PROP = {"type": "number", "description": "SECONDS, not milliseconds (e.g. 600 = 10 minutes)"}
 SHELL_TIMEOUT_CAP = 3600         # a foreground command is parked (not killed) past this, so capping loses nothing
+GREP_TIMEOUT = 60                # a repo-wide ripgrep budget; on expiry the partial hits are returned, not an error
 
 
 def tool_timeout(value, default: float, cap: float) -> float:
@@ -1143,8 +1144,22 @@ def _grep(args: dict, ctx: ToolContext) -> ToolResult:
         if file_glob:
             cmd += ["-g", file_glob]
         cmd += ["-H", "-e", pattern, where]                # -H: a single-file search still names the file
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-                              cwd=ctx.cwd, stdin=subprocess.DEVNULL)
+        timeout = tool_timeout(args.get("timeout"), GREP_TIMEOUT, SHELL_TIMEOUT_CAP)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout, cwd=ctx.cwd, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as exc:
+            # A repo-wide search over node_modules-sized trees can exceed the budget. Partial output is still
+            # useful, so return what ripgrep produced rather than an error (the ticket: "grep raised
+            # TimeoutExpired" aborted the whole turn).
+            partial = (exc.stdout or b"")
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            lines = [l[2:] if l.startswith("./") else l for l in partial.strip().splitlines()]
+            body = _cap_grep(lines) if lines else ""
+            note = (f"(search timed out after {timeout:g}s — partial results; narrow it with a path or glob, "
+                    f"or pass a larger timeout)")
+            return text_result(f"{body}\n\n{note}" if body else note, False)
         lines = [l[2:] if l.startswith("./") else l for l in proc.stdout.strip().splitlines()]
         return text_result(_cap_grep(lines) or "(no matches)")
     hits = []
@@ -2106,7 +2121,7 @@ def build_tools(chain: Toolchain) -> list[ToolDef]:
                 readonly=True, run=_glob),
         ToolDef("grep", "Regex search file contents (uses ripgrep when available).",
                 obj(pattern={"type": "string"}, path={"type": "string"},
-                    glob={"type": "string"}, ignore_case={"type": "boolean"}),
+                    glob={"type": "string"}, ignore_case={"type": "boolean"}, timeout=_TIMEOUT_PROP),
                 readonly=True, run=_grep),
         ToolDef("list", "List a directory's entries with sizes.",
                 obj(path={"type": "string"}), readonly=True, run=_list),

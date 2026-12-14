@@ -128,9 +128,24 @@ def test_parse_plan_accepts_fenced_json_and_rejects_bad_plans():
                      ('{"tasks":[{"id":1,"title":"a"}]}', "title and a goal"),
                      ('{"tasks":[{"id":1,"title":"a","goal":"g"},{"id":1,"title":"b","goal":"g"}]}', "duplicate"),
                      ('{"tasks":[{"id":1,"title":"a","goal":"g","depends_on":[2]}]}', "before it"),
+                     ('{"tasks":[{"id":1,"title":"a","goal":"g","depends_on":"one"}]}', "not a list"),
                      (json.dumps({"tasks": [{"id": i, "title": "t", "goal": "g"} for i in range(1, 20)]}), "too many")]:
         with pytest.raises(planner.PlanError, match=why):
             planner.parse_plan(bad, "req")
+
+
+def test_a_bare_int_depends_on_is_read_as_one_dependency_not_iterated():
+    """Regression (ticket 37dfe350b, hexiel 1.9.3): a plan whose task carried `"depends_on": 1` — a model
+    sending the single id unwrapped — crashed the whole turn with "TypeError: 'int' object is not iterable"
+    out of the list comprehension that read the value. It must be read as one dependency, and a value that
+    is neither an id nor a list of them must raise PlanError (not TypeError) so the model can correct it."""
+    plan = planner.parse_plan(
+        json.dumps({"tasks": [{"id": 1, "title": "a", "goal": "g"},
+                              {"id": 2, "title": "b", "goal": "g", "depends_on": 1}]}), "req")
+    assert plan.tasks[1].depends_on == [1]
+    with pytest.raises(planner.PlanError):
+        planner.parse_plan(
+            json.dumps({"tasks": [{"id": 1, "title": "a", "goal": "g", "depends_on": "one"}]}), "req")
 
 
 # ---------------------------------------------------------------- the whole flow

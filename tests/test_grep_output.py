@@ -45,3 +45,50 @@ def test_cap_summarises_by_file():
     lines = [f"a.py:{i}:x" for i in range(5)] + [f"b.py:{i}:x" for i in range(3)]
     out = _cap_grep(lines, limit=4)
     assert out.splitlines()[-1].startswith("[4 more matches not shown — b.py (3), a.py (1)")
+
+
+def test_a_grep_that_times_out_returns_the_partial_hits_instead_of_raising(proj, monkeypatch):
+    """Regression (the five "tool-grep: grep raised TimeoutExpired" tickets, 0.8.5-1.9.3): ripgrep was given a
+    hard-coded 60s budget and the TimeoutExpired escaped _grep as a tool error, aborting the turn. A repo-wide
+    search that runs long must hand back what it found, say it was cut short, and tell the model how to narrow
+    it — never raise."""
+    import subprocess
+
+    from hexiel import tools as tools_mod
+
+    boom = subprocess.TimeoutExpired(cmd="rg", timeout=60, output=b"src/m1.py:1:a partial hit\n")
+    monkeypatch.setattr(tools_mod.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(boom))
+    out = _grep({"pattern": "foo", "path": "src"}, proj)
+    assert out.is_error is False
+    assert "src/m1.py:1:a partial hit" in out.text          # partial results survive
+    assert "timed out" in out.text and "narrow it" in out.text
+
+
+def test_a_grep_timeout_with_no_output_still_says_what_happened(proj, monkeypatch):
+    import subprocess
+
+    from hexiel import tools as tools_mod
+
+    boom = subprocess.TimeoutExpired(cmd="rg", timeout=60, output=b"")
+    monkeypatch.setattr(tools_mod.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(boom))
+    out = _grep({"pattern": "foo", "path": "src"}, proj)
+    assert out.is_error is False and "timed out" in out.text
+
+
+def test_the_model_can_raise_the_grep_budget(monkeypatch):
+    """`timeout` is advertised on the grep tool and reaches ripgrep through tool_timeout (which also reads a
+    millisecond value as milliseconds, as models send them)."""
+    from hexiel import tools as tools_mod
+
+    seen = {}
+    monkeypatch.setattr(tools_mod.subprocess, "run", lambda *a, **k: seen.update(k) or _FakeProc())
+    _grep({"pattern": "foo", "timeout": 120}, ToolContext(cwd=str(Path.cwd()), chain=Toolchain()))
+    assert seen["timeout"] == 120
+    _grep({"pattern": "foo", "timeout": 600_000}, ToolContext(cwd=str(Path.cwd()), chain=Toolchain()))
+    assert seen["timeout"] == 600                                # 600000 read as milliseconds -> 600s
+
+
+class _FakeProc:
+    stdout = "src/m1.py:1:x\n"
+    stderr = ""
+    returncode = 0

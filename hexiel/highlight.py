@@ -18,24 +18,86 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-MAX_CHARS = 60_000                      # longer text is shown plain: highlighting is for reading, not for megabytes
+MAX_CHARS = (
+    60_000  # longer text is shown plain: highlighting is for reading, not for megabytes
+)
 
 EXT_LANG = {
-    ".py": "python", ".pyi": "python", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
-    ".jsx": "javascript", ".ts": "typescript", ".tsx": "tsx", ".json": "json", ".jsonc": "json", ".yaml": "yaml",
-    ".yml": "yaml", ".toml": "toml", ".html": "html", ".htm": "html", ".css": "css", ".scss": "scss", ".md": "markdown",
-    ".sh": "bash", ".bash": "bash", ".zsh": "bash", ".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin",
-    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp", ".cs": "csharp", ".rb": "ruby", ".php": "php",
-    ".lua": "lua", ".sql": "sql", ".xml": "xml", ".swift": "swift", ".ps1": "powershell", ".dockerfile": "dockerfile",
-    ".ini": "ini", ".cfg": "ini", ".gradle": "groovy", ".scala": "scala", ".dart": "dart", ".r": "r", ".ex": "elixir",
+    ".py": "python",
+    ".pyi": "python",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".jsx": "javascript",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+    ".json": "json",
+    ".jsonc": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "scss",
+    ".md": "markdown",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".zsh": "bash",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".c": "c",
+    ".h": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cs": "csharp",
+    ".rb": "ruby",
+    ".php": "php",
+    ".lua": "lua",
+    ".sql": "sql",
+    ".xml": "xml",
+    ".swift": "swift",
+    ".ps1": "powershell",
+    ".dockerfile": "dockerfile",
+    ".ini": "ini",
+    ".cfg": "ini",
+    ".gradle": "groovy",
+    ".scala": "scala",
+    ".dart": "dart",
+    ".r": "r",
+    ".ex": "elixir",
 }
-NAME_LANG = {"dockerfile": "dockerfile", "makefile": "make", "pom.xml": "xml", ".bashrc": "bash", ".zshrc": "bash"}
-PYGMENTS_NAME = {"javascript": "javascript", "typescript": "typescript", "tsx": "tsx", "csharp": "csharp",
-                 "cpp": "cpp", "bash": "bash", "powershell": "powershell", "make": "make", "dockerfile": "docker"}
+NAME_LANG = {
+    "dockerfile": "dockerfile",
+    "makefile": "make",
+    "pom.xml": "xml",
+    ".bashrc": "bash",
+    ".zshrc": "bash",
+}
+PYGMENTS_NAME = {
+    "javascript": "javascript",
+    "typescript": "typescript",
+    "tsx": "tsx",
+    "csharp": "csharp",
+    "cpp": "cpp",
+    "bash": "bash",
+    "powershell": "powershell",
+    "make": "make",
+    "dockerfile": "docker",
+}
 
 
 def lang_for(path_or_text: str = "", text: str = "") -> str:
-    """A language from a file name; with `text` and no usable name, JSON is recognised by parsing it."""
+    """A language from a file name. With `text` and no usable name, only JSON is recognised.
+
+    YAML and TOML are deliberately NOT sniffed from the text. Text is not a document: `Author: Josh` and
+    `Traceback (most recent call last):` are valid YAML mappings, so any shape test that accepts a real manifest
+    also accepts prose, a log or a traceback — and colouring those as config is worse than leaving them plain.
+    A bare JSON object or array is the one case that cannot be prose, so it is still recognised by parsing.
+    A caller that has a path (a `read`/`write`/`edit` result) gets the exact format from the file name."""
     name = Path(str(path_or_text)).name.lower() if path_or_text else ""
     if name in NAME_LANG:
         return NAME_LANG[name]
@@ -54,14 +116,35 @@ def lang_for(path_or_text: str = "", text: str = "") -> str:
 
 # ---------------------------------------------------------------- tree-sitter
 
-_CONSTANTS = {"true", "false", "none", "null", "nil", "undefined", "True", "False", "None", "NaN"}
+_CONSTANTS = {
+    "true",
+    "false",
+    "none",
+    "null",
+    "nil",
+    "undefined",
+    "True",
+    "False",
+    "None",
+    "NaN",
+}
 _DEF_PARENTS = ("function", "method", "def", "func", "fn", "constructor")
-_TYPE_PARENTS = ("class", "struct", "interface", "enum", "trait", "type_alias", "type_declaration", "impl")
+_TYPE_PARENTS = (
+    "class",
+    "struct",
+    "interface",
+    "enum",
+    "trait",
+    "type_alias",
+    "type_declaration",
+    "impl",
+)
 
 
 def _ts_parser(lang: str):
     try:
         from tree_sitter_language_pack import get_parser
+
         return get_parser(lang)
     except Exception:  # noqa: BLE001 - extra not installed, or a grammar missing from the pack
         return None
@@ -92,7 +175,7 @@ def _ts_spans(text: str, lang: str):
         return None
     out: list[tuple[int, int, str]] = []
 
-    def span(node, cat):                                   # byte offsets → character offsets, lazily
+    def span(node, cat):  # byte offsets → character offsets, lazily
         out.append((node.start_byte, node.end_byte, cat))
 
     stack = [tree.root_node]
@@ -103,27 +186,57 @@ def _ts_spans(text: str, lang: str):
         if "comment" in t:
             span(node, "comment")
             continue
-        if t in ("string", "string_literal", "raw_string_literal", "template_string", "interpreted_string_literal",
-                 "character_literal", "char_literal", "string_content", "heredoc_body", "quoted_attribute_value",
-                 "double_quoted_scalar", "single_quoted_scalar", "string_scalar", "basic_string", "literal_string") \
-                or (t.startswith("string") and node.child_count == 0):
+        if t in (
+            "string",
+            "string_literal",
+            "raw_string_literal",
+            "template_string",
+            "interpreted_string_literal",
+            "character_literal",
+            "char_literal",
+            "string_content",
+            "heredoc_body",
+            "quoted_attribute_value",
+            "double_quoted_scalar",
+            "single_quoted_scalar",
+            "string_scalar",
+            "basic_string",
+            "literal_string",
+        ) or (t.startswith("string") and node.child_count == 0):
             if parent is not None and parent.type == "predefined_type":
                 span(node, "type")
             else:
                 span(node, "property" if _is_key(node) else "string")
             continue
-        if t in ("number", "string") and parent is not None and parent.type == "predefined_type":
+        if (
+            t in ("number", "string")
+            and parent is not None
+            and parent.type == "predefined_type"
+        ):
             span(node, "type")
             continue
-        if t in ("integer", "float", "number", "integer_literal", "float_literal", "int_literal", "number_literal",
-                 "decimal_integer_literal", "decimal_floating_point_literal", "integer_scalar", "float_scalar"):
+        if t in (
+            "integer",
+            "float",
+            "number",
+            "integer_literal",
+            "float_literal",
+            "int_literal",
+            "number_literal",
+            "decimal_integer_literal",
+            "decimal_floating_point_literal",
+            "integer_scalar",
+            "float_scalar",
+        ):
             span(node, "number")
             continue
         if node.child_count == 0:
-            word = src[node.start_byte:node.end_byte].decode("utf-8", "replace")
+            word = src[node.start_byte : node.end_byte].decode("utf-8", "replace")
             if not node.is_named and re.fullmatch(r"[A-Za-z_]+", t or ""):
                 span(node, "constant" if word in _CONSTANTS else "keyword")
-            elif t in ("true", "false", "none", "null", "nil", "boolean") or (node.is_named and word in _CONSTANTS):
+            elif t in ("true", "false", "none", "null", "nil", "boolean") or (
+                node.is_named and word in _CONSTANTS
+            ):
                 span(node, "constant")
             elif node.is_named and "identifier" in t and parent is not None:
                 field = None
@@ -138,11 +251,20 @@ def _ts_spans(text: str, lang: str):
                     span(node, "function")
                 elif "type" in t:
                     span(node, "type")
-            elif t in ("bare_key", "quoted_key", "property_identifier", "shorthand_property_identifier"):
+            elif t in (
+                "bare_key",
+                "quoted_key",
+                "property_identifier",
+                "shorthand_property_identifier",
+            ):
                 span(node, "property")
             elif t in ("tag_name", "element_name"):
                 span(node, "tag")
-            elif t in ("attribute_name", "property_name", "field_identifier") and "key" in (parent.type if parent else ""):
+            elif t in (
+                "attribute_name",
+                "property_name",
+                "field_identifier",
+            ) and "key" in (parent.type if parent else ""):
                 span(node, "property")
             continue
         stack.extend(reversed(node.children))
@@ -172,8 +294,10 @@ def _clean(spans):
 
 # ---------------------------------------------------------------- pygments fallback
 
+
 def _token_category(tok) -> str:
     from pygments.token import Token
+
     if tok in Token.Comment:
         return "comment"
     if tok in Token.Literal.String:
@@ -182,7 +306,11 @@ def _token_category(tok) -> str:
         return "number"
     if tok in Token.Name.Function:
         return "function"
-    if tok in Token.Name.Class or tok in Token.Name.Namespace or tok in Token.Keyword.Type:
+    if (
+        tok in Token.Name.Class
+        or tok in Token.Name.Namespace
+        or tok in Token.Keyword.Type
+    ):
         return "type"
     if tok in Token.Name.Tag:
         return "tag"
@@ -202,6 +330,7 @@ def _token_category(tok) -> str:
 def _pygments_spans(text: str, lang: str):
     try:
         from pygments.lexers import get_lexer_by_name
+
         lexer = get_lexer_by_name(PYGMENTS_NAME.get(lang, lang))
     except Exception:  # noqa: BLE001 - no lexer for this language
         return None
@@ -213,7 +342,9 @@ def _pygments_spans(text: str, lang: str):
             out.append((pos + lead, pos + len(value.rstrip()), cat))
         pos += len(value)
     merged: list[list] = []
-    for a, b, c in sorted(_clean(out)):              # Pygments splits a string into quote / body / quote: rejoin
+    for a, b, c in sorted(
+        _clean(out)
+    ):  # Pygments splits a string into quote / body / quote: rejoin
         if merged and merged[-1][2] == c and merged[-1][1] == a:
             merged[-1][1] = b
         else:
@@ -249,16 +380,26 @@ def engine(lang: str = "python") -> str:
 # ---------------------------------------------------------------- output formats
 
 THEME = {  # one palette for the terminal (Rich styles) — the web UI has the same names in style.css
-    "keyword": "bold #c792ea", "string": "#c3e88d", "comment": "italic #6b7394", "number": "#f78c6c",
-    "function": "#82aaff", "type": "#ffcb6b", "property": "#89ddff", "constant": "#f78c6c", "operator": "#89ddff",
-    "tag": "#f07178", "meta": "#c792ea",
+    "keyword": "bold #c792ea",
+    "string": "#c3e88d",
+    "comment": "italic #6b7394",
+    "number": "#f78c6c",
+    "function": "#82aaff",
+    "type": "#ffcb6b",
+    "property": "#89ddff",
+    "constant": "#f78c6c",
+    "operator": "#89ddff",
+    "tag": "#f07178",
+    "meta": "#c792ea",
 }
 
 
 def rich_markup(text: str, lang: str) -> str:
     """Rich console markup: brackets escaped, spans wrapped in [style]…[/]."""
+
     def esc(s: str) -> str:
         return s.replace("[", "\\[")
+
     parts, pos = [], 0
     for a, b, cat in spans(text, lang):
         parts.append(esc(text[pos:a]))
@@ -273,7 +414,9 @@ def html(text: str, lang: str) -> str:
     parts, pos = [], 0
     for a, b, cat in spans(text, lang):
         parts.append(_html.escape(text[pos:a], quote=False))
-        parts.append(f'<span class="tok-{cat}">{_html.escape(text[a:b], quote=False)}</span>')
+        parts.append(
+            f'<span class="tok-{cat}">{_html.escape(text[a:b], quote=False)}</span>'
+        )
         pos = b
     parts.append(_html.escape(text[pos:], quote=False))
     return "".join(parts)
@@ -305,7 +448,9 @@ def html_lines(text: str, lang: str) -> list[str]:
         parts, pos = [], 0
         for a, b, cat in sp:
             parts.append(_html.escape(line[pos:a], quote=False))
-            parts.append(f'<span class="tok-{cat}">{_html.escape(line[a:b], quote=False)}</span>')
+            parts.append(
+                f'<span class="tok-{cat}">{_html.escape(line[a:b], quote=False)}</span>'
+            )
             pos = b
         parts.append(_html.escape(line[pos:], quote=False))
         out.append("".join(parts))
@@ -326,6 +471,67 @@ def rich_lines(text: str, lang: str) -> list[str]:
     return out
 
 
+DIFF_ADD = "diff-add"
+DIFF_DEL = "diff-del"
+THEME = THEME | {
+    DIFF_ADD: "on #16301f",
+    DIFF_DEL: "on #3a1d20",
+}  # a whole line, so a change reads as a change
+
+
+def is_diff(text: str) -> bool:
+    """A unified diff: a `---`/`+++` pair, or a `@@` hunk header. Neither occurs in normal tool output."""
+    lines = text.splitlines()[:40]
+    if any(ln.startswith("@@ ") and ln.rstrip().endswith("@@") for ln in lines):
+        return True
+    return any(ln.startswith("--- ") for ln in lines) and any(
+        ln.startswith("+++ ") for ln in lines
+    )
+
+
+def diff_preview(text: str, fmt: str = "rich", limit: int = 40) -> list[str]:
+    """A unified diff with whole-line colours for additions and removals, and the file's syntax inside them.
+
+    The marker is part of the colour, so `+`/`-` are not mistaken for syntax (which is what happened when a diff
+    was coloured as the file it edits). `fmt` is "rich" (TUI markup) or "html" (web)."""
+    path = ""
+    for ln in text.splitlines()[:4]:
+        for marker in ("+++ b/", "--- a/"):
+            if ln.startswith(marker):
+                path = ln[len(marker) :].split("\t", 1)[0].strip()
+                break
+        if path:
+            break
+    lang = lang_for(path)
+    out: list[str] = []
+    for line in text.splitlines()[:limit]:
+        if line.startswith(("+++", "---")):
+            cat, inner = "meta", line
+        elif line.startswith("+"):
+            cat, inner = DIFF_ADD, line
+        elif line.startswith("-"):
+            cat, inner = DIFF_DEL, line
+        elif line.startswith("@@"):
+            cat, inner = "meta", line
+        else:
+            cat, inner = "", line
+        if cat and fmt == "rich":
+            out.append(f"[{THEME[cat]}]{inner.replace('[', chr(92) + '[')}[/]")
+        elif cat:
+            out.append(
+                f'<span class="tok-{cat}">{_html.escape(inner, quote=False)}</span>'
+            )
+        elif lang:
+            out.append(
+                (rich_lines if fmt == "rich" else html_lines)(line, lang)[0]
+                if line
+                else ""
+            )
+        else:
+            out.append(line if fmt == "rich" else _html.escape(line, quote=False))
+    return out
+
+
 _NUMBERED = re.compile(r"^(\s*\d+)(\t|  )(.*)$")
 
 
@@ -343,17 +549,45 @@ def strip_line_numbers(text: str) -> tuple[list[str], list[str]]:
     return pre, code
 
 
-def preview(call: dict, text: str, fmt: str = "rich", limit: int = 12) -> list[str] | None:
+_WORD = re.compile(r"[\w./~-]+")
+
+
+def _path_in_command(command: str) -> str:
+    """The file a command names, when it names one whose extension we know: `cat ci.yml` → ci.yml.
+
+    Only the extension is trusted, never the output, so a command that prints prose in a config's shape stays
+    plain. Redirections and pipes are skipped: `grep x a.py > out.txt` colours as Python, which is what it printed."""
+    if not command:
+        return ""
+    for word in _WORD.findall(str(command)):
+        word = word.split(">", 1)[0]
+        if Path(word).suffix.lower() in EXT_LANG:
+            return word
+    return ""
+
+
+def preview(
+    call: dict, text: str, fmt: str = "rich", limit: int = 12
+) -> list[str] | None:
     """Highlighted first `limit` lines of a tool result, or None when it is not code/data worth colouring.
 
-    `read` results (line-numbered) are coloured by the file's extension with the numbers put back; any other result
-    that parses as JSON is coloured as JSON. `fmt` is "rich" (TUI markup) or "html" (web)."""
+    `read` results (line-numbered) are coloured by the file's extension with the numbers put back; a `bash` result
+    takes its format from the file named in the command (`cat ci.yml`); any other result that parses as JSON is
+    coloured as JSON. `fmt` is "rich" (TUI markup) or "html" (web)."""
     if not text or len(text) > MAX_CHARS:
         return None
-    path = (call.get("arguments") or {}).get("path", "") if call.get("name") == "read" else ""
+    args = call.get("arguments") or {}
+    name = call.get("name")
+    path = (
+        args.get("path", "")
+        if name in ("read", "write", "edit")
+        else (args.get("path") or "")
+    )
+    if not path and name == "bash":
+        path = _path_in_command(args.get("command", ""))
     header = ""
     if path and not _NUMBERED.match(text.split("\n", 1)[0]) and "\n" in text:
-        header, text = text.split("\n", 1)                  # `read` leads with the file's path
+        header, text = text.split("\n", 1)  # `read` leads with the file's path
     pre, code = strip_line_numbers(text) if path else ([], [])
     body = "\n".join(code) if pre else text.strip("\n")
     lang = lang_for(path, body)
@@ -361,9 +595,22 @@ def preview(call: dict, text: str, fmt: str = "rich", limit: int = 12) -> list[s
         return None
     lines = (rich_lines if fmt == "rich" else html_lines)(body, lang)[:limit]
     if pre:
-        dim = (lambda s: f"[dim]{s}[/]") if fmt == "rich" else (lambda s: f'<span class="tok-meta">{s}</span>')
+        dim = (
+            (lambda s: f"[dim]{s}[/]")
+            if fmt == "rich"
+            else (lambda s: f'<span class="tok-meta">{s}</span>')
+        )
         lines = [dim(p) + ln for p, ln in zip(pre, lines)]
     if header:
-        esc = header.replace("[", "\\[") if fmt == "rich" else _html.escape(header, quote=False)
-        lines.insert(0, f"[dim]{esc}[/]" if fmt == "rich" else f'<span class="tok-meta">{esc}</span>')
+        esc = (
+            header.replace("[", "\\[")
+            if fmt == "rich"
+            else _html.escape(header, quote=False)
+        )
+        lines.insert(
+            0,
+            f"[dim]{esc}[/]"
+            if fmt == "rich"
+            else f'<span class="tok-meta">{esc}</span>',
+        )
     return lines

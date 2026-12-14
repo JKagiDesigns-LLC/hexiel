@@ -479,3 +479,4 @@ button.small { font-size: 12px; padding: 3px 9px; }
 .tok-number { color: #f9a26c; } .tok-function { color: #82aaff; } .tok-type { color: #ffcb6b; }
 .tok-property { color: #89ddff; } .tok-constant { color: #f78c6c; } .tok-operator { color: #94a3b8; }
 .tok-tag { color: #f07178; } .tok-meta { color: #64748b; }
+.tok-diff-add { background: #16301f; } .tok-diff-del { background: #3a1d20; }

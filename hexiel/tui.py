@@ -1118,7 +1118,10 @@ class ToolLine(Static):
             try:
                 from . import highlight
 
-                coloured = highlight.preview(call, preview, "rich", 12)
+                if highlight.is_diff(preview):
+                    coloured = highlight.diff_preview(preview, "rich", 12)
+                else:
+                    coloured = highlight.preview(call, preview, "rich", 12)
             except Exception:  # noqa: BLE001 - colour is a nicety; never lose the result over it
                 coloured = None
             if coloured:
@@ -1331,7 +1334,9 @@ class Sidebar(Vertical):
 
     def __init__(self) -> None:
         super().__init__(id="sidebar")
-        self._last_todo = object()   # the todo line drawer last saw: the same text is not laid out twice
+        self._last_todo = (
+            object()
+        )  # the todo line drawer last saw: the same text is not laid out twice
         self._pending_disk_rows: list[str] = []
         self._todo = Static("", id="sidebar-todo")
         self._body = Static("", id="sidebar-body")
@@ -1384,13 +1389,21 @@ class Sidebar(Vertical):
             mode = f"[{TEXT}]auto-approve[/] [{MUTED}]except commits[/]"
         else:
             mode = f"[b {RED}]auto-approve all[/]"
-        state = self.app._cached_status_state()  # disk read only when todo.md / the spend ledger changed
+        state = (
+            self.app._cached_status_state()
+        )  # disk read only when todo.md / the spend ledger changed
         todo_line = state[0]
-        if todo_line != self._last_todo:         # the same text laid out every second cost a full relayout
+        if (
+            todo_line != self._last_todo
+        ):  # the same text laid out every second cost a full relayout
             self._last_todo = todo_line
             self._todo.display = bool(todo_line)
-            self._todo.update(f"[{MUTED}]{fit(todo_line, SIDEBAR_WIDTH - 4)}[/]" if todo_line else "")
-        self._pending_disk_rows = state[1]       # the spend block belongs under the live rows
+            self._todo.update(
+                f"[{MUTED}]{fit(todo_line, SIDEBAR_WIDTH - 4)}[/]" if todo_line else ""
+            )
+        self._pending_disk_rows = state[
+            1
+        ]  # the spend block belongs under the live rows
         inner = SIDEBAR_WIDTH - 4
 
         rows = [
@@ -1419,7 +1432,9 @@ class Sidebar(Vertical):
         ]
         if getattr(self.app, "_sidequest", None) is not None:
             rows.append(f"[b {YELLOW}]sidequest[/] [{MUTED}]/sidequest: back[/]")
-        rows += self._pending_disk_rows            # spend, then the todo line: how the rail has always read
+        rows += (
+            self._pending_disk_rows
+        )  # spend, then the todo line: how the rail has always read
         if todo_line:
             rows.append(f"[{MUTED}]{fit(todo_line, inner)}[/]")
         self._body.update("\n".join(rows))
@@ -2217,7 +2232,9 @@ class HexielTUI(App):
         self._think_chars = 0  # reasoning chars this step (summarized in chat)
         self._tool_widgets: dict[str, ToolLine] = {}
         self._status_token: tuple | None = None  # invalidation key behind _status_cache
-        self._status_cache: tuple | None = None  # (todo line, spend rows, accounts in use)
+        self._status_cache: tuple | None = (
+            None  # (todo line, spend rows, accounts in use)
+        )
         self._heal = None  # active self-heal: original session, workspace, incidents
         self._heal_pending = None  # a reviewed-later fix waiting for /heal review
         self._watch = None  # active /watch: keeps reacting to AI:/AI? comments on save

@@ -158,8 +158,26 @@ def _barcodes(data: bytes) -> list[str]:
             pass
 
 
+def _ocr_score(rows: list) -> float:
+    """How much of the spacing survived, as a ratio: spaces per character across every row.
+
+    The failure to avoid is words run together ("Onbranchmain", "social31%"), and those lose their spaces while
+    keeping their characters - so the ratio between the two is what separates a good reading from a bad one.
+    Measured on the benchmark set, the scale that recovers "On branch main" and "social 31%" scores 0.11-0.13
+    while the scale that merges them scores 0.07-0.11. A tie keeps the first (unscaled) reading."""
+    chars = sum(len(str(text)) for _box, text, _conf in rows)
+    if not chars:
+        return 0.0
+    return sum(str(text).count(" ") for _box, text, _conf in rows) / chars
+
+
 def _rapid_layout(data: bytes) -> list[str]:
-    """Text lines with position from rapidocr (pip-only, works on every OS); [] when it is not installed."""
+    """Text lines with position from rapidocr (pip-only, works on every OS); [] when it is not installed.
+
+    Read at two scales and keep the better one. The detector merges words when they are only a few pixels tall, and
+    which scale avoids that depends on the picture and no single one is right: on a terminal screenshot 1x reads
+    "On branch main" and 2x merges it to "Onbranchmain", while 3x reads it correctly AND recovers
+    "social 31%" on a chart. So 1x, 2x and 3x are all tried and scored, and the most readable wins - see _ocr_score."""
     try:
         import io
 
@@ -168,7 +186,25 @@ def _rapid_layout(data: bytes) -> list[str]:
         from rapidocr_onnxruntime import RapidOCR
 
         img = Image.open(io.BytesIO(data)).convert("RGB")
-        found, _ = RapidOCR()(np.asarray(img))
+        engine = RapidOCR()
+        scales = [1] if max(img.size) >= 1600 else [1, 2, 3]
+        best: tuple[int, list] = (-1, [])
+        for scale in scales:
+            shot = (
+                img
+                if scale == 1
+                else img.resize((img.width * scale, img.height * scale), Image.LANCZOS)
+            )
+            found, _ = engine(np.asarray(shot))
+            rows = [
+                (box, str(text), float(conf))
+                for box, text, conf in (found or [])
+                if float(conf) >= 0.5
+            ]
+            score = _ocr_score(rows)
+            if score > best[0]:
+                best = (score, rows)
+        found = best[1]
     except Exception:  # noqa: BLE001 - not installed or it could not read this image
         return []
     width, height = img.size

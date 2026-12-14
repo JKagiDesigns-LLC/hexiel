@@ -178,3 +178,42 @@ def test_the_scene_line_comes_first_and_quotes_the_text():
     card = vision.image_card(buf.getvalue())
     body = card.split("]\n", 1)[1].splitlines()
     assert body[0].startswith("scene: "), body[:2]
+
+
+# ---------------------------------------------------------------- OCR scale
+
+def _ocr_text(png_bytes):
+    return " | ".join(vision._ocr_layout(png_bytes))
+
+
+def test_ocr_score_prefers_the_reading_that_kept_its_spaces():
+    """Words run together keep their characters, so spaces-per-character is what separates good from bad."""
+    good = [(None, "On branch main", 0.9), (None, "nothing to commit", 0.9)]
+    bad = [(None, "Onbranchmain", 0.9), (None, "nothingtocommit", 0.9)]
+    assert vision._ocr_score(good) > vision._ocr_score(bad)
+    assert vision._ocr_score([]) == 0.0
+    assert vision._ocr_score([(None, "nospacesatall", 0.9)]) == 0.0
+
+
+@needs_magick
+@pytest.mark.skipif(not pytest.importorskip("PIL", reason="PIL"), reason="PIL")
+def test_ocr_keeps_the_spaces_in_a_terminal_screenshot(tmp_path):
+    """A merged 'Onbranchmain' is the bug this scale search exists to avoid, and it only shows up on
+    small monospace text - the same text at 2x merges where 1x and 3x do not."""
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/TTF/DejaVuSansMono.ttf", 15)
+    except OSError:
+        pytest.skip("DejaVu Sans Mono not installed")
+    img = Image.new("RGB", (900, 460), (18, 20, 26))
+    d = ImageDraw.Draw(img)
+    for i, ln in enumerate(["$ git status", "On branch main", "nothing to commit, working tree clean"]):
+        d.text((14, 42 + i * 20), ln, font=font, fill=(200, 210, 220))
+    out = tmp_path / "term.png"
+    img.save(out)
+    got = _ocr_text(out.read_bytes())
+    if not got.strip():
+        pytest.skip("no OCR engine installed")
+    # Assert the reading itself, not the absence of one particular wrong string: the 2x-only version produced
+    # "Onbranch main", and an earlier version of this test passed on it because it only looked for "Onbranchmain".
+    assert "On branch main" in got, got

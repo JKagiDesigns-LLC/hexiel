@@ -524,7 +524,7 @@ class WebState:
                 text = leaks.strip_leaks(msg.get("content", ""))     # chats saved before leaked calls were filtered
                 if text.strip():
                     items.append({"t": "assistant", "text": text})
-                for call in msg.get("tool_calls", []):
+                for call in msg.get("tool_calls") or []:
                     pending[call["id"]] = {"id": call["id"], "t": "tool", **short_call(call),
                                        "path": self._media_path(call), "_call": call}
                     items.append(pending[call["id"]])

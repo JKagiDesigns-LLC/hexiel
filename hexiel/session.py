@@ -2307,7 +2307,7 @@ class Session:
         total = 0
         for msg in messages:
             total += llm.est_tokens(msg.get("content", "")) + 8
-            for call in msg.get("tool_calls", []):
+            for call in msg.get("tool_calls") or []:
                 total += llm.est_tokens(json.dumps(call.get("arguments", {}))) + 20
             for image in msg.get("images", []):
                 total += image.get("approx_tokens", 800)

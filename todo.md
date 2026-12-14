@@ -187,7 +187,13 @@ Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what 
       and tool output; fall back to Pygments/regex when the extra is missing; screenshots of both UIs
   - [x] `hexiel/highlight.py` (tree-sitter leaf heuristics, Pygments fallback) and `read`/JSON tool output coloured in
         the TUI and web UI, live and when a chat is reloaded (`scripts/screenshot_hl.py`)
-  - [ ] Still to do: Markdown code fences in replies, diffs (edit/write previews), YAML/TOML results from non-`read` tools
+  - [x] Diffs coloured in both UIs (`highlight.diff_preview`, 1.9.9) — additions/removals get a whole-line
+        background, context lines keep the file's syntax, and `+`/`-` are no longer coloured as syntax
+  - [x] A `bash` result takes its format from the file named in the command (`cat ci.yml`), 1.9.9
+  - [x] Markdown code fences in replies — already coloured by Textual's own lexer (checked, 8.2.8): no change
+  - [x] YAML/TOML from unnamed output — decided NOT to sniff: a traceback and a set of meeting notes are both
+        valid YAML mappings, so any shape test that accepts a real manifest accepts prose too. The file name
+        is the signal; JSON is the one format still recognised from text, because a bare object cannot be prose
 - [x] **Ticket notifications by plan** (6760ea29be7a; hexiel-cloud commit, needs deploy) — a reporter is told when their ticket is fixed only if they are a paying
       customer (they have access to the server); free users get only "a new update is available". Check the notifier
       against entitlement (cloud `pay.entitled`), add tests for paid vs free, and show the difference in the settings UI

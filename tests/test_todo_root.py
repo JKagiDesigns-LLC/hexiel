@@ -38,3 +38,19 @@ def test_list_shows_open_steps_and_counts_done_ones(tmp_path):
     assert "step 0" in todo.action_list({"all": True}, str(tmp_path))
     miss = todo.action_update({"step": "nope"}, str(tmp_path))
     assert "step 5" in miss and "step 1" not in miss and "4 done not shown" in miss
+
+
+def test_update_takes_a_step_number_as_well_as_its_text(tmp_path):
+    """Regression (ticket fea65c6fbd11, hexiel 0.8.0, still reproducible on 1.9.5): a model that read the
+    numbered list and sent `{"step": 1}` reached `.strip()` on an int and raised
+    `AttributeError: 'int' object has no attribute 'strip'`, aborting the turn. A number is now the 1-based
+    step from the list; text still matches as before; anything else is explained, never raised."""
+    (tmp_path / "todo.md").write_text("# todo — numbered\n\n- [ ] one\n- [ ] two\n- [ ] three\n")
+    assert "two" in todo_mod.action_update({"step": 2}, str(tmp_path))          # 1-based, as listed
+    assert "one" in todo_mod.action_update({"step": 1}, str(tmp_path))
+    assert "three" in todo_mod.action_update({"step": "three"}, str(tmp_path))  # text still works
+    for bad, want in [(99, "out of range"), (None, "give the step")]:
+        out = todo_mod.action_update({"step": bad}, str(tmp_path))
+        assert out.startswith("error:") and want.split()[0] in out, (bad, out)
+    # a bool is not a step number (True would otherwise mean step 1) — it falls through to the text search
+    assert todo_mod.action_update({"step": True}, str(tmp_path)).startswith("error: no step matches")

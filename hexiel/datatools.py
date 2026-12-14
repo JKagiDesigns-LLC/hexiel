@@ -219,9 +219,15 @@ def _db_execute(args: dict, ctx) -> ToolResult:
 
 def _sheet_read(args: dict, ctx) -> ToolResult:
     import openpyxl
+    from openpyxl.utils.exceptions import InvalidFileException
     path = _resolve_path(args["path"], ctx)
     try:
         wb = openpyxl.load_workbook(path, data_only=not args.get("formulas"))
+    except InvalidFileException as exc:
+        # A .docx/.pdf/.csv handed to a spreadsheet tool: openpyxl says which formats it does take.
+        # Returned, never raised — an exception here aborted the turn (ticket 089303390aef).
+        return text_result(f"error: {path.name} is not a spreadsheet openpyxl can open ({exc}) — for a CSV use "
+                           f"the data tools, and for a Word document or PDF use the docs tools", True)
     except (OSError, ValueError, KeyError) as exc:
         return text_result(f"error: {exc}", True)
     if not args.get("sheet") and not args.get("range"):
@@ -243,6 +249,7 @@ def _sheet_read(args: dict, ctx) -> ToolResult:
 def _sheet_write(args: dict, ctx) -> ToolResult:
     import openpyxl
     from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
+    from openpyxl.utils.exceptions import InvalidFileException
     path = _resolve_path(args["path"], ctx)
     try:
         wb = openpyxl.load_workbook(path) if path.exists() else openpyxl.Workbook()
@@ -266,6 +273,9 @@ def _sheet_write(args: dict, ctx) -> ToolResult:
         path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(path)
         return text_result(f"{where} in {path} [{ws.title}]")
+    except InvalidFileException as exc:
+        return text_result(f"error: {path.name} is not a spreadsheet openpyxl can open ({exc}) — for a CSV use "
+                           f"the data tools, and for a Word document or PDF use the docs tools", True)
     except (OSError, ValueError, KeyError) as exc:
         return text_result(f"error: {exc}", True)
 

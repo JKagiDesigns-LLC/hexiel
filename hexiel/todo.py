@@ -130,7 +130,12 @@ def action_add(args: dict, cwd: str) -> str:
     title, left_off, items = read_todos(cwd)
     if not items and not title:
         return "error: no todo list yet — create one first"
-    text = args["step"].strip()
+    raw = args.get("step")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return "error: empty step"
+    # A model may send a number or a non-string; str() it rather than calling .strip() on the object, which
+    # raised AttributeError and aborted the turn (the same class of bug as ticket fea65c6fbd11).
+    text = str(raw).strip()
     if not text:
         return "error: empty step"
     after = args.get("after")   # insert after this item text, else append
@@ -152,16 +157,27 @@ def action_update(args: dict, cwd: str) -> str:
     title, left_off, items = read_todos(cwd)
     if not items:
         return "error: no todo list yet"
-    needle = args["step"].strip().lower()
-    idx = next((i for i, it in enumerate(items) if needle in it.text.lower()), None)
-    if idx is None:
-        # only what could be meant: open steps (a done one rarely is) — a 130-item list was 10k chars per miss
-        open_items = [i for i in items if i.state != "x"]
-        states = "\n".join(f"  [{i.state}] {i.text}" for i in open_items[:SHOW_OPEN]) or "  (none open)"
-        more = f"\n  … {len(open_items) - SHOW_OPEN} more open" if len(open_items) > SHOW_OPEN else ""
-        done = len(items) - len(open_items)
-        return (f"error: no step matches '{needle}'. Open steps:\n{states}{more}"
-                + (f"\n  ({done} done not shown)" if done else ""))
+    raw = args.get("step")
+    if raw is None:
+        return "error: give the step to update (its text, or its 1-based number from the list)"
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        # A step number, which is what a model reads off the numbered list — not a substring to search for.
+        # (Previously this reached .strip() and raised AttributeError, aborting the turn: ticket fea65c6fbd11.)
+        if not 1 <= raw <= len(items):
+            return f"error: step {raw} is out of range — the list has {len(items)} step(s)"
+        idx = raw - 1
+        needle = items[idx].text.lower()
+    else:
+        needle = str(raw).strip().lower()
+        idx = next((i for i, it in enumerate(items) if needle in it.text.lower()), None)
+        if idx is None:
+            # only what could be meant: open steps (a done one rarely is) — a 130-item list was 10k chars per miss
+            open_items = [i for i in items if i.state != "x"]
+            states = "\n".join(f"  [{i.state}] {i.text}" for i in open_items[:SHOW_OPEN]) or "  (none open)"
+            more = f"\n  … {len(open_items) - SHOW_OPEN} more open" if len(open_items) > SHOW_OPEN else ""
+            done = len(items) - len(open_items)
+            return (f"error: no step matches '{needle}'. Open steps:\n{states}{more}"
+                    + (f"\n  ({done} done not shown)" if done else ""))
     state = args.get("state", "x")
     if state not in (" ", "~", "x"):
         return "error: state must be ' ' (queued), '~' (in-progress), or 'x' (done)"

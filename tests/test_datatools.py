@@ -110,3 +110,22 @@ def test_data_tools_load_lazily(tmp_path, monkeypatch):
     s2 = Session(s.model_config, Settings(), str(tmp_path), [], "sys")
     toolsets.install(s2, Settings())
     assert "data" in {t.name for t in s2.tools}                 # data project: auto-loaded
+
+
+def test_a_word_document_sent_to_a_spreadsheet_tool_gets_an_error_not_an_exception(tmp_path):
+    """Regression (ticket 089303390aef, hexiel 0.8.3): a .docx handed to sheet_read raised
+    openpyxl's InvalidFileException straight out of the tool and aborted the turn. A .docx is a zip, so
+    openpyxl gets far enough to reject it by extension — that rejection must come back as a result the
+    model can act on, naming the tool that does read Word documents."""
+    import zipfile
+    (tmp_path / "notes.docx").write_bytes(b"")            # a real docx is a zip, not an xlsx
+    with zipfile.ZipFile(tmp_path / "notes.docx", "w") as z:
+        z.writestr("word/document.xml", "<w:document/>")
+    for out in (D._sheet_read({"path": "notes.docx"}, ctx(tmp_path)),
+                D._sheet_write({"path": "notes.docx", "values": [["a"]], "start": "A1"}, ctx(tmp_path))):
+        assert out.is_error and "not a spreadsheet" in out.text and "docs tools" in out.text
+    # and a real workbook still works
+    wb = openpyxl.Workbook()
+    wb.active.append(["a", "b"])
+    wb.save(tmp_path / "ok.xlsx")
+    assert not D._sheet_read({"path": "ok.xlsx"}, ctx(tmp_path)).is_error

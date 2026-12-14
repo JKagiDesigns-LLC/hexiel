@@ -2,13 +2,20 @@
 reach both provider formats, and are elided from stale history."""
 
 import base64
+import io
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hexiel.llm import AnthropicProvider, OpenAICompatProvider
-from hexiel.tools import attach_images
+from hexiel.tools import (
+    MAX_VISION_SIDE,
+    attach_images,
+    image_payload,
+    parse_image_size,
+)
+from tests.test_core import make_ctx, tool_by_name
 
 # 1x1 transparent PNG
 PNG = base64.b64decode(
@@ -75,3 +82,90 @@ def test_resume_latest_is_per_project(tmp_path):
     assert Session.resume_latest(str(a))["messages"][0]["content"] == "in A"
     assert Session.resume_latest(str(b))["messages"][0]["content"] == "in B"
     assert Session.resume_latest(str(tmp_path / "elsewhere")) is None
+
+
+# ---------------------------------------------------------------- vision size cap
+
+
+def _png(width: int, height: int) -> bytes:
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), "white").save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_tall_screenshot_is_downscaled_for_vision():
+    """A full-page screenshot (1691x13580) used to reach the vision model unshrunk; it never finished inside the
+    describe_image budget, so every call fell back to OCR. It is now capped to the long side before it is sent."""
+    payload, note = image_payload(_png(1691, 13580))
+    width, height, _fmt = parse_image_size(base64.b64decode(payload["data"]))
+    assert max(width, height) <= MAX_VISION_SIDE
+    assert "downscaled" in note
+
+
+def test_wide_screenshot_keeps_a_readable_long_side():
+    """A 1080p screenshot must stay wide enough to read its UI text: the cap is on the long side, not the area."""
+    payload, _note = image_payload(_png(1920, 1080))
+    width, height, _fmt = parse_image_size(base64.b64decode(payload["data"]))
+    assert max(width, height) == MAX_VISION_SIDE
+    assert height < width                              # aspect ratio preserved
+
+
+def test_small_image_is_untouched():
+    data = _png(300, 80)
+    payload, note = image_payload(data)
+    assert base64.b64decode(payload["data"]) == data     # byte-identical: no needless re-encode
+    assert "downscaled" not in note
+    assert "300x80" in note
+
+
+def test_image_payload_rejects_non_images():
+    assert image_payload(b"not an image at all") is None
+
+
+def test_oversized_image_that_cannot_be_decoded_is_refused():
+    """The original bug shipped huge images at full cost. An oversized image Pillow cannot decode must be refused
+    (None), never passed through: its header alone would still claim the full token count."""
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (4000, 4000), "white").save(buf, "PNG")
+    truncated = buf.getvalue()[:1200]                  # header reads 4000x4000, the body is cut off
+    assert parse_image_size(truncated)[:2] == (4000, 4000)
+    assert image_payload(truncated) is None
+
+
+def test_view_image_says_too_large_not_unsupported(tmp_path):
+    """A real PNG that is too big to shrink gets an accurate message, not 'unsupported format'."""
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (4000, 4000), "white").save(buf, "PNG")
+    (tmp_path / "big.png").write_bytes(buf.getvalue()[:1200])
+    result = tool_by_name("view_image").run({"path": "big.png"}, make_ctx(tmp_path))
+    assert result.is_error
+    assert "too large" in result.text
+    assert "unsupported format" not in result.text
+
+
+def test_tall_capture_warns_that_the_text_may_be_illegible():
+    """A very tall capture squashes to an unreadable width, and the model then guesses the app name with full
+    confidence (measured: 127px wide read 'Figma' for a Visual Studio Code page). The note must say so, so a bad
+    read never looks like a good one."""
+    _payload, note = image_payload(_png(1691, 13580))
+    assert "WARNING" in note
+    assert "short side" in note
+
+
+def test_normal_screenshot_gets_no_such_warning():
+    """The cap is fine for ordinary aspect ratios: no warning when the short side stays legible."""
+    _payload, note = image_payload(_png(1920, 1080))
+    assert "downscaled" in note
+    assert "WARNING" not in note
+
+
+def test_untouched_small_image_never_warns():
+    """A small image was not downscaled, so a narrow short side is its own business, not a warning about our cap."""
+    _payload, note = image_payload(_png(300, 80))
+    assert "downscaled" not in note
+    assert "WARNING" not in note

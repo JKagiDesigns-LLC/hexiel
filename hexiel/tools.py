@@ -1326,15 +1326,59 @@ def parse_image_size(data: bytes) -> tuple[int, int, str] | None:
     return None
 
 
-def image_payload(data: bytes) -> tuple[dict, str] | None:
-    """Encode image bytes as a conversation attachment; None if not png/jpeg/gif/webp."""
+MAX_VISION_SIDE = 1024        # cap the long side, the way vision models resize; 1024 keeps UI text legible
+MIN_VISION_SHORT_SIDE = 500   # below this the text is too small to read and the model guesses: measured on a
+                              # 1691x13580 full-page capture, 127px wide made it answer "Figma" for a page that
+                              # is really Visual Studio Code. Say so in the note rather than ship a confident guess.
+
+
+def _shrink_for_vision(data: bytes) -> bytes | None:
+    """Downscale an image so a vision model answers in time. A local vision server spends seconds per megapixel,
+    and a full-page screenshot (1691x13580, 23M pixels) never finished at all: describe_image timed out and fell
+    back to OCR every time. Cap the long side and let Pillow resample. Returns the bytes unchanged when the image
+    already fits. None when the image is too large and Pillow could not decode it here — sending it anyway is the
+    very thing this guards against (the header's dimensions would still claim the full token cost)."""
     probe = parse_image_size(data)
+    if not probe or max(probe[0], probe[1]) <= MAX_VISION_SIDE:
+        return data
+    try:
+        import io
+
+        from PIL import Image
+        img = Image.open(io.BytesIO(data))
+        img.load()
+        scale = MAX_VISION_SIDE / max(probe[0], probe[1])
+        small = img.resize((max(1, int(probe[0] * scale)), max(1, int(probe[1] * scale))), Image.LANCZOS)
+        out = io.BytesIO()
+        if probe[2] == "jpeg" or small.mode in ("RGBA", "P", "LA"):
+            small.convert("RGB").save(out, "JPEG", quality=88, optimize=True)
+        else:
+            small.save(out, "PNG", optimize=True)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - a missing or broken Pillow means this image cannot be made affordable
+        return None
+
+
+def image_payload(data: bytes) -> tuple[dict, str] | None:
+    """Encode image bytes as a conversation attachment; None if not png/jpeg/gif/webp.
+    Oversized images are downscaled first so the vision model answers inside its budget."""
+    shrunk = _shrink_for_vision(data)
+    if shrunk is None:
+        return None
+    probe = parse_image_size(shrunk)
     if not probe:
         return None
     w, h, fmt = probe
+    note = "" if shrunk is data else " (downscaled from the original so the vision model answers in time)"
+    if shrunk is not data and min(w, h) < MIN_VISION_SHORT_SIDE:
+        # squashing a very tall or very wide capture makes the text unreadable, and the model fills the gap with a
+        # confident guess: warn instead of letting that read look like a good one. Only when *we* shrank it — a
+        # small image has a small short side of its own and was sent exactly as it is.
+        note += (f" (WARNING: only {min(w, h)}px on its short side after downscaling — small text may be illegible; "
+                 "crop the area you care about and look at that instead)")
     tokens = max(w * h // 750, 100)
-    return ({"media_type": f"image/{fmt}", "data": base64.b64encode(data).decode(),
-             "approx_tokens": tokens}, f"{w}x{h} {fmt}, ~{tokens} vision tokens")
+    return ({"media_type": f"image/{fmt}", "data": base64.b64encode(shrunk).decode(),
+             "approx_tokens": tokens}, f"{w}x{h} {fmt}, ~{tokens} vision tokens{note}")
 
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
@@ -1376,6 +1420,11 @@ def _view_image(args: dict, ctx: ToolContext) -> ToolResult:
     probe = parse_image_size(data)
     lines = [f"{path}", f"  format: {probe[2] if probe else 'unknown'}"]
     payload = image_payload(data)
+    if payload is None and probe:
+        # a real image that is too big to shrink (or that Pillow could not decode): say so, rather than
+        # calling it an unsupported format
+        return text_result(f"{path}\n  format: {probe[2]}\n  too large to attach ({probe[0]}x{probe[1]}) and it could "
+                           "not be downscaled here; is Pillow installed?", True)
     if payload:
         lines.append(f"  {payload[1]}")
         session = getattr(ctx, "session", None)

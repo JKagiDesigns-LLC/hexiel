@@ -166,7 +166,7 @@ def transcript_html(session) -> str:
             text = m.get("content", "")
             if text.strip():
                 parts.append(f'<div class="md">{md_to_html(text)}</div>')
-            parts += [_tool_step(c, results) for c in m.get("tool_calls", [])]
+            parts += [_tool_step(c, results) for c in m.get("tool_calls") or []]
             if parts:
                 chat.append(_bubble("hexiel", "hexiel", "\n".join(parts), ts))
         # role == tool: folded into the call that produced it; role == graphic: card skipped

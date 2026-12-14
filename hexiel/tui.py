@@ -2356,7 +2356,7 @@ class HexielTUI(App):
                 if text.strip():
                     chat.mount(ResponseHeader(stamp(msg.get("ts"))))
                     chat.mount(Markdown(text, classes="assistant-msg"))
-                for call in msg.get("tool_calls", []):
+                for call in msg.get("tool_calls") or []:
                     wid = ToolLine(classes="tool")
                     pending[call["id"]] = wid
                     wid.running(call_short(call))
@@ -2379,7 +2379,7 @@ class HexielTUI(App):
                         (
                             c
                             for m in self.session.messages
-                            if m.get("tool_calls", [])
+                            if m.get("tool_calls")
                             for c in m["tool_calls"]
                             if c["id"] == msg.get("tool_call_id")
                         ),

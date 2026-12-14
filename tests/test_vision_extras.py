@@ -108,3 +108,73 @@ def test_render_shows_the_page_or_describes_it(tmp_path, monkeypatch):
     out = render.run({"target": "page.html", "width": 400, "height": 300}, s.tool_ctx)
     assert not out.images and "a red page" in out.text and "can't see images" in out.text
     assert render.run({"target": "missing.html"}, s.tool_ctx).is_error
+
+
+# ---------------------------------------------------------------- the scene line
+
+def _scene(tmp_path, colour, size="300x200"):
+    """A flat image of one colour, and the scene the card gives it."""
+    pytest.importorskip("PIL")
+    card = vision.image_card(png(tmp_path, colour, size).read_bytes())
+    for line in card.splitlines():
+        if line.startswith("scene: "):
+            return line.split(" — ")[0].removeprefix("scene: ")
+    return ""
+
+
+@needs_magick
+def test_flat_images_are_named_as_flat_not_described_as_a_screen(tmp_path):
+    """'what is in this image?' must not be answered with a scene the picture does not contain."""
+    assert _scene(tmp_path, "white") == "blank"      # nothing but one colour
+    assert _scene(tmp_path, "blue") == "solid"       # flat, and not white
+    assert _scene(tmp_path, "#12141a") == "solid"
+
+
+@needs_magick
+def test_a_flat_image_says_so_rather_than_naming_a_scene(tmp_path):
+    pytest.importorskip("PIL")
+    card = vision.image_card(png(tmp_path, "white").read_bytes())
+    assert "scene: blank" in card and "nothing but one flat colour" in card
+
+
+def test_classify_reads_the_measurements_it_is_given():
+    """The classifier is pure: these are the shapes the measurements actually take, including the hard ones."""
+    term = {"edges": 3.0, "distinct": 32, "top_share": 0.9, "sat": 76.0, "light": 23, "greyish": 0.93,
+            "w": 900, "h": 460}
+    doc = {"edges": 7.2, "distinct": 32, "top_share": 0.97, "sat": 2.0, "light": 248, "greyish": 1.0,
+           "w": 880, "h": 560}
+    chart = {"edges": 11.9, "distinct": 31, "top_share": 0.77, "sat": 33.4, "light": 226, "greyish": 0.79,
+             "w": 760, "h": 460}
+    photo = {"edges": 3.0, "distinct": 32, "top_share": 0.05, "sat": 71.1, "light": 187, "greyish": 0.0,
+             "w": 640, "h": 420}
+    blank = {"edges": 5.1, "distinct": 1, "top_share": 1.0, "sat": 0.0, "light": 255, "greyish": 1.0,
+             "w": 600, "h": 200}
+    assert vision._classify(term, ["top-left: $ pytest -q", "middle-left: 1564 passed"], []) == "terminal"
+    assert vision._classify(doc, ["top-left: Quarterly Report", "middle-left: Revenue was 4.2m"], []) == "document"
+    assert vision._classify(chart, ["top-left: Monthly sales"], []) == "chart"
+    assert vision._classify(photo, [], []) == "photo"
+    assert vision._classify(blank, [], []) == "blank"
+    assert vision._classify({}, [], []) == ""        # no measurements: say nothing rather than guess
+
+
+def test_a_white_page_with_a_single_line_is_still_not_called_flat():
+    """A line chart is 97% background; text and edges on the page must save it from 'solid'."""
+    graph = {"edges": 9.4, "distinct": 31, "top_share": 0.97, "sat": 1.4, "light": 252, "greyish": 0.99,
+             "w": 760, "h": 460}
+    assert vision._classify(graph, ["top-left: Requests per day"], []) == "document"
+    # the same page with nothing on it IS flat
+    assert vision._classify({**graph, "top_share": 0.99}, [], []) == "solid"
+
+
+def test_the_scene_line_comes_first_and_quotes_the_text():
+    """The model reads the card top-down, so the answer to 'what is this?' must be the first line."""
+    import io
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (400, 160), (18, 20, 26))
+    ImageDraw.Draw(img).text((12, 60), "hello world", fill=(230, 230, 230))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    card = vision.image_card(buf.getvalue())
+    body = card.split("]\n", 1)[1].splitlines()
+    assert body[0].startswith("scene: "), body[:2]

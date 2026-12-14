@@ -11,3 +11,6 @@ dist/
 
 # local python builds
 build/
+
+# bench_image_card.py regenerates this: 20 images + truth.json
+scripts/image_bench_set/

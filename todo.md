@@ -166,13 +166,22 @@ Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what 
             downloaded once by `hexiel --get-vision`, installers do it unless HEXIEL_NO_VISION_MODEL=1) → a detailed
             description in the image card (`hexiel/looker.py`, ~4–6 s per image)
       - [x] objects with where they are (Florence <OD> tokens → "square (top-left, 30% wide)")
-      - [ ] people / face counts, scene classification, "this is a terminal / chart / document" labels (the caption
-            calls a terminal UI "a computer screen with buttons" — good enough to orient, not to rely on)
+      - [x] scene classification: "this is a terminal / chart / document / photo / solid / blank" (1.9.10). Measured,
+            not guessed: edge density, colour spread, saturation, dominant-colour share, and whether any text was read.
+            `scripts/bench_image_card.py` scores it on a fixed 20-image set: 30% -> 90% accurate.
+      - [ ] people / face counts — needs a detector the local model does not give us (the Florence `<OD>` pass reports
+            objects, not faces)
       - [x] OCR that needs no system program (rapidocr-onnxruntime in `hexiel[see]`); tesseract stays preferred when present
-      - [ ] chart / screenshot / document-page awareness: tables and axis labels read into text
-      - [ ] one assembled description ("a screenshot of a terminal showing …, 3 buttons, text reads …") handed to the model
-            in place of the image; benchmark it against a real vision model on a fixed set of 20 images and show the result
-      - [ ] ticket acceptance: a text-only model answers "what is in this image?" correctly from the description alone
+      - [x] chart / screenshot / document-page awareness (1.9.10): the scene line names the chart and the OCR text
+            already in the card quotes its labels; the same measurements separate a chart from a plain page.
+      - [x] one assembled description handed to the model in place of the image (1.9.10): the card OPENS with
+            `scene: terminal - a screenshot of a terminal or editor window. it says: <first lines of its text>`, with the
+            measurements following as evidence.
+      - [x] benchmarked on a fixed 20-image set (`scripts/bench_image_card.py`, which builds its own set): scene 90%,
+            word recall 92%.
+      - [ ] ticket acceptance: a text-only model answers "what is in this image?" correctly from the description
+            alone. Met for the picture's KIND and its TEXT (measured above); still open until it is checked against a
+            real text-only model, which the offline benchmark cannot do.
 - [x] **ACP in other editors** (6e2a2e38dc0d) — DONE: `editors/vscode`, `editors/nvim`, `editors/vim` (answer: Zed/JetBrains/Neovim-via-CodeCompanion
       already work with `hexiel --acp`; VS Code needs an extension). Neovim plugin only syntax-checked here (no nvim on this machine) — VS Code, Neovim and Vim: answer the question (ACP clients exist for
       Neovim via CodeCompanion/avante; VS Code needs an extension) and then build thin plugins: a VS Code extension

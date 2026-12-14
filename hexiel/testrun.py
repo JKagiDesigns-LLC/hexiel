@@ -487,15 +487,24 @@ def notify(run: Run, force: bool = False) -> None:
     if not force and now - run._notified < 0.5:
         return
     run._notified, run._dirty = now, False
-    for ref in list(_listeners):
+    # Walk a snapshot and drop dead refs afterwards. `_listeners.remove(ref)` inside the loop raised
+    # ValueError("list.remove(x): x not in list") whenever the list had already changed under it — a view
+    # letting go while the run reported — and that escaped notify() into the tool that started the run
+    # (ticket 83492edc1488). A callback may also add or clear listeners; those changes are respected, so the
+    # prune is only applied when the list still holds what we walked.
+    walked = list(_listeners)
+    live = []
+    for ref in walked:
         cb = ref()
         if cb is None:
-            _listeners.remove(ref)
             continue
+        live.append(ref)
         try:
             cb(run.snapshot())
         except Exception:                                   # noqa: BLE001 - a view must never break a test run
             pass
+    if _listeners == walked and len(live) != len(walked):
+        _listeners[:] = live
 
 
 # ---------------------------------------------------------------- drawing it

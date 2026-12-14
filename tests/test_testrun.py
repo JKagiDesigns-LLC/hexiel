@@ -285,3 +285,41 @@ def test_a_plain_command_is_never_announced_as_a_test_run(tmp_path, monkeypatch)
     proc = subprocess.Popen(["sleep", "1"])
     testrun._watch(proc, "sleep 1", str(tmp_path))
     assert kinds and set(kinds) == {"command"}
+
+
+def test_notify_survives_a_listener_list_that_changes_while_it_walks(monkeypatch):
+    """Regression (ticket 83492edc1488, hexiel 0.9.13): notify() walked a copy of _listeners but removed a
+    dead ref from the live list with _listeners.remove(ref). When the list changed underneath it — a view
+    going away while the run reported, which is what the tool that started the suite saw — the removal found
+    nothing and ValueError("list.remove(x): x not in list") escaped into the tool. Dead refs are now dropped
+    in a single pass, and every live listener is still called."""
+    import gc
+    import weakref
+
+    class Vanishing:
+        """A view that lets go of the run while it is being notified."""
+        def __call__(self, snap):
+            testrun._listeners.clear()
+
+    class Doomed:
+        def __call__(self, snap):
+            pass
+
+    monkeypatch.setattr(testrun, "_listeners", [])
+    vanishing = Vanishing()
+    testrun._listeners.append(weakref.WeakMethod(vanishing.__call__))
+    doomed = Doomed()
+    dead = weakref.WeakMethod(doomed.__call__)
+    testrun._listeners.append(dead)
+    del doomed
+    gc.collect()
+
+    class Fake:                                                 # only what notify() reads
+        _notified = 0.0
+        _dirty = True
+
+        def snapshot(self):
+            return {"label": "pytest", "pct": 0.5, "elapsed": 1.0, "eta": 2.0, "failed": 0}
+
+    testrun.notify(Fake(), force=True)                          # must not raise ValueError
+    assert testrun._listeners == []                             # the vanishing view cleared them, and it stayed cleared

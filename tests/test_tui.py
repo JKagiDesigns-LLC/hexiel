@@ -609,3 +609,44 @@ def test_a_stream_repaint_after_the_window_is_gone_is_dropped(tmp_path):
                 app._flush_stream()
             assert app._stream_wid is None        # nothing was mounted
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------- the 1 Hz tick must not re-read the disk
+
+def test_the_status_tick_reads_todo_and_spend_from_disk_only_when_they_change(tmp_path):
+    """Regression: every second the footer and the rail parsed todo.md and walked the whole spend ledger again,
+    which made the UI stutter while a turn streamed. The disk-derived state is now keyed on (mtime, size) of
+    those files, and an edit — by hexiel, by the todo tool, by another process — still shows up at once."""
+    from hexiel import spend as spend_mod
+    from hexiel import todo as todo_mod
+
+    async def go():
+        (tmp_path / "todo.md").write_text("# todo — caching\n\n- [x] one\n- [ ] two\n")
+        app = make_app(tmp_path)
+        seen = {"todo": 0, "spend": 0}
+        original_todo, original_spend = todo_mod.summary_line, spend_mod.snapshot
+        todo_mod.summary_line = lambda cwd: (seen.__setitem__("todo", seen["todo"] + 1), original_todo(cwd))[1]
+        spend_mod.snapshot = lambda settings: (seen.__setitem__("spend", seen["spend"] + 1), [])[1]
+        try:
+            async with app.run_test(size=(140, 30)) as pilot:
+                await pilot.pause()
+                app.session.accounts_in_use = lambda: {"ollama"}      # a paid model, so spend_rows has work to do
+                app._status_cache = None
+                app._refresh_status()
+                await pilot.pause()
+                first = dict(seen)
+                for _ in range(10):                                   # ten ticks with nothing changing
+                    app._refresh_status()
+                    await pilot.pause()
+                cached = dict(seen)
+                (tmp_path / "todo.md").write_text("# todo — caching\n\n- [x] one\n- [x] two\n")
+                app._refresh_status()
+                await pilot.pause()
+                edited = dict(seen)
+                return first, cached, edited, str(app.sidebar._todo.content)
+        finally:
+            todo_mod.summary_line, spend_mod.snapshot = original_todo, original_spend
+    first, cached, edited, todo_row = run(go())
+    assert cached == first                  # ten ticks, no disk reads at all
+    assert edited["todo"] == first["todo"] + 1 and edited["spend"] == first["spend"] + 1   # a change is picked up
+    assert "todo 2/2 done" in todo_row      # and the rail shows the new line

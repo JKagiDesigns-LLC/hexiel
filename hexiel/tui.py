@@ -26,7 +26,7 @@ from . import skills as skills_mod
 from .session import STEERING_NOTE, strip_env_note
 
 ACCENT = "#c8b6ff"
-GOLD = "#d9b55a"          # halo gold for the activity line
+GOLD = "#d9b55a"  # halo gold for the activity line
 TEXT = "#d6dae2"
 MUTED = "#7d8595"
 FAINT = "#4b5263"
@@ -55,7 +55,10 @@ HEXIEL_THEME = Theme(
 )
 
 SIDEBAR_WIDTH = 31
-SIDEBAR_MIN_SCREEN = 108      # below this the sidebar starts hidden (Ctrl+B still shows it)
+SIDEBAR_MIN_SCREEN = 108  # below this the sidebar starts hidden (Ctrl+B still shows it)
+TIMER_SUMMARY_SECONDS = (
+    0.5  # how long the footer keeps the timer line (timers() walks every live timer)
+)
 
 
 def stamp(ts) -> str:
@@ -83,7 +86,7 @@ def fit(text: str, width: int) -> str:
     """Trim a plain string to `width`, with an ellipsis when it had to be cut."""
     if width <= 0:
         return ""
-    return text if len(text) <= width else text[:max(width - 1, 0)] + "…"
+    return text if len(text) <= width else text[: max(width - 1, 0)] + "…"
 
 
 def meter(pct: int, width: int = 18) -> str:
@@ -102,7 +105,7 @@ def _git_branch(cwd: str) -> str:
     """The current branch, read straight from .git/HEAD (no subprocess, no shell)."""
     try:
         git = Path(cwd) / ".git"
-        if git.is_file():                      # worktree / submodule: .git points elsewhere
+        if git.is_file():  # worktree / submodule: .git points elsewhere
             text = git.read_text().strip()
             if not text.startswith("gitdir:"):
                 return ""
@@ -111,7 +114,7 @@ def _git_branch(cwd: str) -> str:
                 git = Path(cwd) / git
         head = (git / "HEAD").read_text().strip()
         if head.startswith("ref: refs/heads/"):
-            return head[len("ref: refs/heads/"):]
+            return head[len("ref: refs/heads/") :]
         return head[:7]
     except OSError:
         return ""
@@ -129,18 +132,23 @@ class TurnThread(threading.Thread):
         session = self.app_ref.session
         app = self.app_ref
         post = app._post
-        session.on_event = lambda event, *p, **kw: post(app.handle_event, event, *p, **kw)
+        session.on_event = lambda event, *p, **kw: post(
+            app.handle_event, event, *p, **kw
+        )
         session.on_approve = app.ask_approval
         session.ask_secret = getattr(app, "ask_secret", None)
         try:
             session.run_turn(self.prompt)
         except Exception as exc:  # noqa: BLE001 - surface the crash in the UI, in plain words
             from .explain import crash
+
             post(app.add_note, "🛑 " + crash(exc).replace("[", "\\["))
         finally:
             session.save()
             post(app.activity.stop)
-            leftover = session.take_pending()      # typed after the last step: answer it as a follow-up turn
+            leftover = (
+                session.take_pending()
+            )  # typed after the last step: answer it as a follow-up turn
             if leftover:
                 post(app.start_followup, "\n\n".join(leftover))
 
@@ -148,27 +156,40 @@ class TurnThread(threading.Thread):
 class ApproveScreen(ModalScreen):
     """Yes / Always / No modal for non-readonly tool calls."""
 
-    BINDINGS = [("y", "yes", "Yes"), ("n", "no", "No"), ("a", "always", "Always"),
-                ("d", "toggle_diff", "Diff"), ("escape", "no", "No")]
+    BINDINGS = [
+        ("y", "yes", "Yes"),
+        ("n", "no", "No"),
+        ("a", "always", "Always"),
+        ("d", "toggle_diff", "Diff"),
+        ("escape", "no", "No"),
+    ]
 
-    TITLES = {"delegate": "Plan this with the strong model?", "delegate-plan": "Run this plan?",
-              "plan_exit": "Build this plan?"}
+    TITLES = {
+        "delegate": "Plan this with the strong model?",
+        "delegate-plan": "Run this plan?",
+        "plan_exit": "Build this plan?",
+    }
 
-    def __init__(self, tool_name: str, args_preview: str, always_rule: str = "",
-                 diff: str = "") -> None:
+    def __init__(
+        self, tool_name: str, args_preview: str, always_rule: str = "", diff: str = ""
+    ) -> None:
         super().__init__()
         self._tool_name = tool_name
         self._args_preview = args_preview
         self._always_rule = always_rule
-        self._diff = diff                 # a git commit/push diff, shown only on request
+        self._diff = diff  # a git commit/push diff, shown only on request
         self._showing_diff = False
         self.result: str | None = None
         self.done = threading.Event()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="approve-box"):
-            yield Label(f"[b]{self.TITLES.get(self._tool_name) or f'Allow {self._tool_name}?'}[/b]")
-            if self._diff or self._tool_name in self.TITLES:      # let a plan or a commit summary scroll
+            yield Label(
+                f"[b]{self.TITLES.get(self._tool_name) or f'Allow {self._tool_name}?'}[/b]"
+            )
+            if (
+                self._diff or self._tool_name in self.TITLES
+            ):  # let a plan or a commit summary scroll
                 with VerticalScroll(id="approve-scroll"):
                     yield Static(self._args_preview, id="approve-args", markup=False)
             else:
@@ -177,8 +198,12 @@ class ApproveScreen(ModalScreen):
                 if self._diff:
                     yield Button("Diff  \\[d]", id="btn-diff")
                 yield Button("Yes  \\[y]", variant="primary", id="btn-yes")
-                yield Button(f"Always allow {self._always_rule.replace('[', chr(92) + '[')}  \\[a]"
-                             if self._always_rule else "Always allow  \\[a]", id="btn-always")
+                yield Button(
+                    f"Always allow {self._always_rule.replace('[', chr(92) + '[')}  \\[a]"
+                    if self._always_rule
+                    else "Always allow  \\[a]",
+                    id="btn-always",
+                )
                 yield Button("No  \\[n]", variant="error", id="btn-no")
 
     def _finish(self, verdict: str) -> None:
@@ -190,7 +215,9 @@ class ApproveScreen(ModalScreen):
         if event.button.id == "btn-diff":
             self.action_toggle_diff()
             return
-        verdict = {"btn-yes": "yes", "btn-always": "always", "btn-no": "no"}[event.button.id]
+        verdict = {"btn-yes": "yes", "btn-always": "always", "btn-no": "no"}[
+            event.button.id
+        ]
         self._finish(verdict)
 
     def action_toggle_diff(self) -> None:
@@ -199,7 +226,8 @@ class ApproveScreen(ModalScreen):
             return
         self._showing_diff = not self._showing_diff
         self.query_one("#approve-args", Static).update(
-            self._diff if self._showing_diff else self._args_preview)
+            self._diff if self._showing_diff else self._args_preview
+        )
         button = self.query_one("#btn-diff", Button)
         button.label = "Summary  \\[d]" if self._showing_diff else "Diff  \\[d]"
 
@@ -236,7 +264,9 @@ class SecretScreen(ModalScreen):
             if self._command:
                 yield Static(self._command[:300], markup=False)
             yield Static(self._prompt, markup=False)
-            yield Label("[dim]Sent only to this command; the AI never sees it. Esc cancels.[/dim]")
+            yield Label(
+                "[dim]Sent only to this command; the AI never sees it. Esc cancels.[/dim]"
+            )
             yield Input(placeholder="password", password=True, id="secret-input")
             with Horizontal():
                 yield Button("Continue", id="secret-go", variant="primary")
@@ -251,7 +281,11 @@ class SecretScreen(ModalScreen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        self.dismiss(self.query_one("#secret-input").value or None if event.button.id == "secret-go" else None)
+        self.dismiss(
+            self.query_one("#secret-input").value or None
+            if event.button.id == "secret-go"
+            else None
+        )
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -272,7 +306,9 @@ class RemoteLoginScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="remote-login"):
             yield Label("[b]Sign in to Hexiel Remote[/b]")
-            yield Label("[dim]Use your remote.hexiel.tech login. No account yet? Choose Sign up.[/dim]")
+            yield Label(
+                "[dim]Use your remote.hexiel.tech login. No account yet? Choose Sign up.[/dim]"
+            )
             yield Input(placeholder="email", id="rl-email")
             yield Input(placeholder="password", password=True, id="rl-password")
             with Horizontal():
@@ -296,13 +332,19 @@ class RemoteLoginScreen(ModalScreen):
             self._go()
         elif event.button.id == "rl-signup":
             import webbrowser
+
             webbrowser.open("https://remote.hexiel.tech")
             self.query_one("#rl-email").focus()
         else:
             self.dismiss(None)
 
     def _go(self) -> None:
-        self.dismiss((self.query_one("#rl-email").value.strip(), self.query_one("#rl-password").value))
+        self.dismiss(
+            (
+                self.query_one("#rl-email").value.strip(),
+                self.query_one("#rl-password").value,
+            )
+        )
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -319,14 +361,19 @@ class _RemoteDriver:
         return bool(thread and thread.is_alive())
 
     def submit(self, text: str) -> None:
-        self.tui._post(self.tui.submit_text, text)      # typed in the browser: shown and run here
+        self.tui._post(
+            self.tui.submit_text, text
+        )  # typed in the browser: shown and run here
 
 
 class ScopeScreen(ModalScreen):
     """Ask whether a settings change is for this session or permanent."""
 
-    BINDINGS = [("s", "pick('session')", "This session"), ("p", "pick('permanent')", "Save"),
-                ("escape", "pick('')", "Cancel")]
+    BINDINGS = [
+        ("s", "pick('session')", "This session"),
+        ("p", "pick('permanent')", "Save"),
+        ("escape", "pick('')", "Cancel"),
+    ]
 
     def __init__(self, summary: str) -> None:
         super().__init__()
@@ -335,11 +382,15 @@ class ScopeScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="scope-box"):
             yield Label(f"[b]{self._summary}[/b]")
-            yield Static("Keep this for just this session, or save it to config.toml?",
-                         classes="note")
+            yield Static(
+                "Keep this for just this session, or save it to config.toml?",
+                classes="note",
+            )
             with Horizontal(id="scope-buttons"):
                 yield Button("This session  \\[s]", id="scope-session")
-                yield Button("Save permanently  \\[p]", variant="primary", id="scope-permanent")
+                yield Button(
+                    "Save permanently  \\[p]", variant="primary", id="scope-permanent"
+                )
                 yield Button("Cancel  \\[esc]", id="scope-cancel")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -352,9 +403,13 @@ class ScopeScreen(ModalScreen):
 class PromptScreen(ModalScreen):
     """/prompt: view and edit the system prompt; save it per session, per directory or globally."""
 
-    BINDINGS = [("s", "save('session')", "This session"), ("d", "save('directory')", "This directory"),
-                ("g", "save('global')", "Globally"), ("r", "reset", "Reset"),
-                ("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        ("s", "save('session')", "This session"),
+        ("d", "save('directory')", "This directory"),
+        ("g", "save('global')", "Globally"),
+        ("r", "reset", "Reset"),
+        ("escape", "cancel", "Cancel"),
+    ]
     DEFAULT_CSS = """
     PromptScreen { align: center middle; }
     #prompt-box { width: 100%; max-width: 100; height: 85%; padding: 1 2;
@@ -370,16 +425,23 @@ class PromptScreen(ModalScreen):
         self._text = text
 
     def compose(self) -> ComposeResult:
-        note = ("the default prompt hexiel builds — edit it, then pick where it lives"
-                if self._source == "default" else f"currently: a {self._source} override")
+        note = (
+            "the default prompt hexiel builds — edit it, then pick where it lives"
+            if self._source == "default"
+            else f"currently: a {self._source} override"
+        )
         with Vertical(id="prompt-box"):
             yield Label(f"[b]System prompt[/b]  [dim]{note} · Esc to cancel[/dim]")
             yield TextArea(self._text, id="prompt-edit")
             with Horizontal(id="prompt-buttons"):
-                yield Button("This session  \\[s]", variant="primary", id="prompt-session")
+                yield Button(
+                    "This session  \\[s]", variant="primary", id="prompt-session"
+                )
                 yield Button("This directory  \\[d]", id="prompt-dir")
                 yield Button("Globally  \\[g]", id="prompt-global")
-                yield Button("Reset to default  \\[r]", variant="error", id="prompt-reset")
+                yield Button(
+                    "Reset to default  \\[r]", variant="error", id="prompt-reset"
+                )
                 yield Button("Cancel  \\[esc]", id="prompt-cancel")
 
     def on_mount(self) -> None:
@@ -421,8 +483,11 @@ class ConfigScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         from textual.widgets import DataTable
+
         with Vertical(id="config-box"):
-            yield Label("[b]hexiel settings[/b]  [dim]Enter/click a row to change it · Esc to close[/dim]")
+            yield Label(
+                "[b]hexiel settings[/b]  [dim]Enter/click a row to change it · Esc to close[/dim]"
+            )
             yield DataTable(id="config-table", cursor_type="row", zebra_stripes=True)
             yield OptionList(id="config-options")
             yield Input(id="config-text", placeholder="type a value and press Enter")
@@ -438,13 +503,16 @@ class ConfigScreen(ModalScreen):
 
     def reload(self) -> None:
         from . import settings_edit
+
         table = self.query_one("#config-table")
         cursor = table.cursor_row
         table.clear()
         self._rows = settings_edit.rows(self.session)
         for r in self._rows:
             flag = "[yellow]this session[/]" if r["session_only"] else "[dim]saved[/]"
-            table.add_row(r["label"], str(r["value"]), str(r["saved"]), flag, key=r["key"])
+            table.add_row(
+                r["label"], str(r["value"]), str(r["saved"]), flag, key=r["key"]
+            )
         if self._rows:
             table.move_cursor(row=min(cursor, len(self._rows) - 1))
 
@@ -454,6 +522,7 @@ class ConfigScreen(ModalScreen):
 
     def on_data_table_row_selected(self, event) -> None:
         from . import settings_edit
+
         row = self._rows[event.cursor_row]
         self._editing = row["key"]
         options = settings_edit.options_for(self.session, row["key"])
@@ -465,7 +534,9 @@ class ConfigScreen(ModalScreen):
             return
         menu = self.query_one("#config-options")
         menu.clear_options()
-        menu.add_options([Option(("● " if o == row["value"] else "  ") + str(o)) for o in options])
+        menu.add_options(
+            [Option(("● " if o == row["value"] else "  ") + str(o)) for o in options]
+        )
         menu._values = options
         menu.highlighted = options.index(row["value"]) if row["value"] in options else 0
         menu.display = True
@@ -481,6 +552,7 @@ class ConfigScreen(ModalScreen):
 
     def _confirm(self, value) -> None:
         from . import settings_edit
+
         key = self._editing
         self.query_one("#config-options").display = False
         self.query_one("#config-text").display = False
@@ -503,7 +575,10 @@ class ConfigScreen(ModalScreen):
         self.app.push_screen(ScopeScreen(f"{label} → {value}"), callback=done)
 
     def action_close(self) -> None:
-        if self.query_one("#config-options").display or self.query_one("#config-text").display:
+        if (
+            self.query_one("#config-options").display
+            or self.query_one("#config-text").display
+        ):
             self.query_one("#config-options").display = False
             self.query_one("#config-text").display = False
             self.query_one("#config-table").focus()
@@ -514,18 +589,25 @@ class ConfigScreen(ModalScreen):
 class HistoryPicker(ModalScreen):
     """Ctrl+R: fuzzy-jump back into anything you sent this session and edit/resend it."""
 
-    BINDINGS = [("escape", "close", "Close"), ("down", "focus_list", "List"),
-                ("up", "focus_search", "Search")]
+    BINDINGS = [
+        ("escape", "close", "Close"),
+        ("down", "focus_list", "List"),
+        ("up", "focus_search", "Search"),
+    ]
 
     def __init__(self, history: list[str]) -> None:
         super().__init__()
-        self._hs_items = list(reversed(history))     # newest first
-        self._hs_rows: list[str] = []                # parallel to the options
+        self._hs_items = list(reversed(history))  # newest first
+        self._hs_rows: list[str] = []  # parallel to the options
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker-box"):
-            yield Label("[b]Recent messages[/b]  [dim]type to filter · ↑/↓ · Enter to reuse · Esc to close[/dim]")
-            yield Input(placeholder="filter this session's messages…", id="picker-search")
+            yield Label(
+                "[b]Recent messages[/b]  [dim]type to filter · ↑/↓ · Enter to reuse · Esc to close[/dim]"
+            )
+            yield Input(
+                placeholder="filter this session's messages…", id="picker-search"
+            )
             yield OptionList(id="picker-list")
 
     def on_mount(self) -> None:
@@ -546,8 +628,9 @@ class HistoryPicker(ModalScreen):
         lst.clear_options()
         self._hs_rows = []
         for text in self._hs_items:
-            if query and not (self._fuzzy(query, text)
-                              or query.lower() in text.lower()):
+            if query and not (
+                self._fuzzy(query, text) or query.lower() in text.lower()
+            ):
                 continue
             shown = text.replace("\n", " ").replace("[", "\\[")[:110]
             self._hs_rows.append(text)
@@ -589,21 +672,27 @@ class ModelPicker(ModalScreen):
     def __init__(self, current: str) -> None:
         super().__init__()
         self._pk_current = current
-        self._pk_groups: dict[str, list] = {}       # endpoint label -> Found list
+        self._pk_groups: dict[str, list] = {}  # endpoint label -> Found list
         self._pk_errors: dict[str, str] = {}
         self._pk_pending = 0
-        self._pk_rows: list = []                    # Found | None (header rows)
+        self._pk_rows: list = []  # Found | None (header rows)
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker-box"):
-            yield Label("[b]Switch model[/b]  [dim]type to search · ↑/↓ · Enter to choose · Esc to close[/dim]")
-            yield Input(placeholder="search models, e.g. sonnet, qwen, gemini…", id="picker-search")
+            yield Label(
+                "[b]Switch model[/b]  [dim]type to search · ↑/↓ · Enter to choose · Esc to close[/dim]"
+            )
+            yield Input(
+                placeholder="search models, e.g. sonnet, qwen, gemini…",
+                id="picker-search",
+            )
             yield OptionList(id="picker-list")
             yield Static("", id="picker-status", classes="note")
 
     def on_mount(self) -> None:
         from .config import load_config
         from . import model_catalog
+
         self.query_one("#picker-search").focus()
         cfg = load_config()
         eps = model_catalog.endpoints(cfg)
@@ -611,8 +700,11 @@ class ModelPicker(ModalScreen):
         self._pk_status()
 
         def work() -> None:
-            model_catalog.discover(cfg, lambda ep, found, err: self.app._post(
-                self._pk_arrived, ep, found, err))
+            model_catalog.discover(
+                cfg,
+                lambda ep, found, err: self.app._post(self._pk_arrived, ep, found, err),
+            )
+
         threading.Thread(target=work, daemon=True).start()
 
     def _pk_arrived(self, ep, found, err) -> None:
@@ -647,22 +739,35 @@ class ModelPicker(ModalScreen):
         lst.clear_options()
         self._pk_rows = []
         options = []
-        def order(label):          # current model's provider first, then local servers
+
+        def order(label):  # current model's provider first, then local servers
             group = self._pk_groups[label]
             has_current = any(f.profile == self._pk_current for f in group)
             return (not has_current, "Ollama" not in label, label)
+
         for label in sorted(self._pk_groups, key=order):
-            matches = [f for f in self._pk_groups[label]
-                       if not query or self._fuzzy(query, f"{f.model} {label} {f.profile}")]
+            matches = [
+                f
+                for f in self._pk_groups[label]
+                if not query or self._fuzzy(query, f"{f.model} {label} {f.profile}")
+            ]
             if not matches:
                 continue
             options.append(Option(f"[b]{label}[/b]", disabled=True))
             self._pk_rows.append(None)
             for f in sorted(matches, key=lambda f: (not f.profile, f.model)):
-                mark = " [green]● current[/]" if f.profile and f.profile == self._pk_current else ""
+                mark = (
+                    " [green]● current[/]"
+                    if f.profile and f.profile == self._pk_current
+                    else ""
+                )
                 prof = f"  [dim]profile {f.profile}[/dim]" if f.profile else ""
                 detail = f"  [dim]{f.detail}[/dim]" if f.detail else ""
-                options.append(Option(f"   {f.model.replace('[', chr(92) + '[')}{detail}{prof}{mark}"))
+                options.append(
+                    Option(
+                        f"   {f.model.replace('[', chr(92) + '[')}{detail}{prof}{mark}"
+                    )
+                )
                 self._pk_rows.append(f)
         lst.add_options(options)
         first = next((i for i, r in enumerate(self._pk_rows) if r is not None), None)
@@ -693,9 +798,14 @@ class ReviewScreen(ModalScreen):
     """lazygit-style review of a self-heal fix: tick the files to include, read
     each diff, then send the fix to hexiel, keep it locally, or discard it."""
 
-    BINDINGS = [("space", "toggle", "Include/exclude file"), ("a", "toggle_all", "All/none"),
-                ("s", "pick('send')", "Send to hexiel"), ("k", "pick('keep')", "Keep just for me"),
-                ("d", "pick('discard')", "Discard"), ("escape", "pick('later')", "Decide later")]
+    BINDINGS = [
+        ("space", "toggle", "Include/exclude file"),
+        ("a", "toggle_all", "All/none"),
+        ("s", "pick('send')", "Send to hexiel"),
+        ("k", "pick('keep')", "Keep just for me"),
+        ("d", "pick('discard')", "Discard"),
+        ("escape", "pick('later')", "Decide later"),
+    ]
 
     ICON = {"modified": "[yellow]M[/]", "added": "[green]A[/]", "deleted": "[red]D[/]"}
 
@@ -706,8 +816,10 @@ class ReviewScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="review-box"):
-            yield Label("[b]Review the self-heal fix[/b]  [dim]space include/exclude · a all/none · "
-                        "↑/↓ files · s send · k keep · d discard · esc later[/dim]")
+            yield Label(
+                "[b]Review the self-heal fix[/b]  [dim]space include/exclude · a all/none · "
+                "↑/↓ files · s send · k keep · d discard · esc later[/dim]"
+            )
             yield Static(self._summary, id="review-summary", classes="note")
             with Horizontal(id="review-panes"):
                 yield OptionList(id="review-files")
@@ -715,7 +827,11 @@ class ReviewScreen(ModalScreen):
                     yield Static("", id="review-diff-body")
             yield Static("", id="review-count", classes="note")
             with Horizontal(id="review-buttons"):
-                yield Button("Send to hexiel (and keep)  \\[s]", variant="primary", id="review-send")
+                yield Button(
+                    "Send to hexiel (and keep)  \\[s]",
+                    variant="primary",
+                    id="review-send",
+                )
                 yield Button("Keep just for me  \\[k]", id="review-keep")
                 yield Button("Discard  \\[d]", variant="error", id="review-discard")
                 yield Button("Decide later  \\[esc]", id="review-later")
@@ -727,21 +843,38 @@ class ReviewScreen(ModalScreen):
     def _render_files(self, highlight: int) -> None:
         files = self.query_one("#review-files", OptionList)
         files.clear_options()
-        files.add_options([Option(f"{'☑' if c.selected else '☐'} {self.ICON.get(c.status, '?')} "
-                                  f"{c.path.replace('[', chr(92) + '[')}  "
-                                  f"[green]+{c.added}[/] [red]−{c.removed}[/]") for c in self.changes])
+        files.add_options(
+            [
+                Option(
+                    f"{'☑' if c.selected else '☐'} {self.ICON.get(c.status, '?')} "
+                    f"{c.path.replace('[', chr(92) + '[')}  "
+                    f"[green]+{c.added}[/] [red]−{c.removed}[/]"
+                )
+                for c in self.changes
+            ]
+        )
         files.highlighted = highlight
         n = sum(c.selected for c in self.changes)
-        self.query_one("#review-count").update(f"{n} of {len(self.changes)} file(s) included")
+        self.query_one("#review-count").update(
+            f"{n} of {len(self.changes)} file(s) included"
+        )
         self._show_diff(highlight)
 
     def _show_diff(self, index: int | None) -> None:
         from rich.syntax import Syntax
+
         if index is None or not (0 <= index < len(self.changes)):
             return
         diff = self.changes[index].diff or "(binary or empty change)"
         self.query_one("#review-diff-body").update(
-            Syntax(diff, "diff", theme="monokai", background_color="default", word_wrap=True))
+            Syntax(
+                diff,
+                "diff",
+                theme="monokai",
+                background_color="default",
+                word_wrap=True,
+            )
+        )
 
     def on_option_list_option_highlighted(self, event) -> None:
         if event.option_list.id == "review-files":
@@ -768,7 +901,9 @@ class ReviewScreen(ModalScreen):
     def action_pick(self, choice: str) -> None:
         chosen = [c for c in self.changes if c.selected]
         if choice in ("send", "keep") and not chosen:
-            self.query_one("#review-count").update("[red]select at least one file (space)[/]")
+            self.query_one("#review-count").update(
+                "[red]select at least one file (space)[/]"
+            )
             return
         self.dismiss((choice, chosen))
 
@@ -786,8 +921,11 @@ class RestartScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="scope-box"):
             yield Label(f"[b]{self._headline}[/b]")
-            yield Static("Restart now to use it? Your conversation is saved and resumes "
-                         "automatically.", classes="note")
+            yield Static(
+                "Restart now to use it? Your conversation is saved and resumes "
+                "automatically.",
+                classes="note",
+            )
             with Horizontal(id="scope-buttons"):
                 yield Button("Restart now  \\[r]", variant="primary", id="restart-now")
                 yield Button("Later  \\[esc]", id="restart-later")
@@ -805,13 +943,20 @@ class AttachmentChip(Static):
 
     def __init__(self, info: dict) -> None:
         from . import media
-        super().__init__(f"  {media.label(info)}  [dim]— click to open[/dim]", classes="attachment")
+
+        super().__init__(
+            f"  {media.label(info)}  [dim]— click to open[/dim]", classes="attachment"
+        )
         self.info = info
 
     def on_click(self) -> None:
         from . import media
+
         if not media.open_external(self.info["path"]):
-            self.app.notify(f"couldn't open {self.info['name']} — it is at {self.info['path']}", severity="warning")
+            self.app.notify(
+                f"couldn't open {self.info['name']} — it is at {self.info['path']}",
+                severity="warning",
+            )
 
 
 def thumbnail_for(info: dict):
@@ -821,8 +966,14 @@ def thumbnail_for(info: dict):
     except Exception:  # noqa: BLE001 - optional extra, and some terminals break its probe
         return None
     from . import media
-    source = (info["path"] if info["kind"] == "image" else info.get("poster_path") if info["kind"] in ("video", "audio")
-              else media.pdf_preview(info["path"]))
+
+    source = (
+        info["path"]
+        if info["kind"] == "image"
+        else info.get("poster_path")
+        if info["kind"] in ("video", "audio")
+        else media.pdf_preview(info["path"])
+    )
     if not source:
         return None
     try:
@@ -873,8 +1024,10 @@ class ChatScroll(VerticalScroll):
 def jump_offset(wrap, button) -> Offset:
     """Anchor a floating overlay to the bottom-right of `wrap` (absolute widgets take no layout
     space, so showing/hiding the button never shifts the text you are reading)."""
-    return Offset(max(wrap.size.width - button.size.width - 1, 0),
-                  max(wrap.size.height - button.size.height - 2, 0))
+    return Offset(
+        max(wrap.size.width - button.size.width - 1, 0),
+        max(wrap.size.height - button.size.height - 2, 0),
+    )
 
 
 class JumpBottom(Button):
@@ -883,7 +1036,7 @@ class JumpBottom(Button):
 
     def __init__(self) -> None:
         super().__init__("↓ scroll to bottom", id="jump-bottom")
-        self.can_focus = False          # clicking must never steal the keyboard from the prompt
+        self.can_focus = False  # clicking must never steal the keyboard from the prompt
         self.display = False
 
     def on_resize(self) -> None:
@@ -904,7 +1057,7 @@ class ChatWrap(Vertical):
 
     def on_resize(self) -> None:
         for jump in self.query(JumpBottom):
-            jump._pin()                  # noqa: SLF001 - pinning itself is the button's own job
+            jump._pin()  # noqa: SLF001 - pinning itself is the button's own job
 
 
 class UserMessage(Static):
@@ -913,8 +1066,10 @@ class UserMessage(Static):
     def __init__(self, text: str, ts: str = "") -> None:
         when = f"  [{FAINT}]· {ts}[/]" if ts else ""
         body = text.replace("[", chr(92) + "[")
-        super().__init__(f"[b {ACCENT}]❯[/] [b {TEXT}]you[/]{when}\n[{TEXT}]{body}[/]",
-                         classes="user-msg")
+        super().__init__(
+            f"[b {ACCENT}]❯[/] [b {TEXT}]you[/]{when}\n[{TEXT}]{body}[/]",
+            classes="user-msg",
+        )
 
 
 class ResponseHeader(Static):
@@ -922,7 +1077,9 @@ class ResponseHeader(Static):
 
     def __init__(self, ts: str = "") -> None:
         when = f"  [{FAINT}]· {ts}[/]" if ts else ""
-        super().__init__(f"[{ACCENT}]⏺[/] [b {TEXT}]hexiel[/]{when}", classes="resp-header")
+        super().__init__(
+            f"[{ACCENT}]⏺[/] [b {TEXT}]hexiel[/]{when}", classes="resp-header"
+        )
 
 
 class ToolLine(Static):
@@ -938,23 +1095,36 @@ class ToolLine(Static):
     def running(self, short: str) -> None:
         self.update(f"  [{YELLOW}]◌[/] {self._label(short)}  [dim]running…[/]")
 
-    def complete(self, short: str, preview: str, is_error: bool, elapsed: float, call: dict | None = None) -> None:
+    def complete(
+        self,
+        short: str,
+        preview: str,
+        is_error: bool,
+        elapsed: float,
+        call: dict | None = None,
+    ) -> None:
         colour = RED if is_error else GREEN
         bullet = "✗" if is_error else "⏺"
         took = f"  [dim]{elapsed:.1f}s[/]" if elapsed >= 0.1 else ""
-        lines = [ln.strip().replace("[", chr(92) + "[")[:160]
-                 for ln in preview.strip().splitlines() if ln.strip()][:4]
+        lines = [
+            ln.strip().replace("[", chr(92) + "[")[:160]
+            for ln in preview.strip().splitlines()
+            if ln.strip()
+        ][:4]
         body = ""
         if lines:
             body = "\n     [dim]⎿[/] " + f"\n       ".join(lines)
         if call and not is_error:
             try:
                 from . import highlight
+
                 coloured = highlight.preview(call, preview, "rich", 12)
             except Exception:  # noqa: BLE001 - colour is a nicety; never lose the result over it
                 coloured = None
             if coloured:
-                body = "\n     [dim]⎿[/] " + f"\n       ".join(ln[:400] for ln in coloured)
+                body = "\n     [dim]⎿[/] " + f"\n       ".join(
+                    ln[:400] for ln in coloured
+                )
         self.update(f"  [{colour}]{bullet}[/] {self._label(short)}{took}{body}")
 
 
@@ -964,9 +1134,29 @@ class StatusLine(Static):
     def __init__(self, session) -> None:
         super().__init__("")
         self._session = session
+        self._timers_session = (
+            None  # the session the cached footer text below belongs to
+        )
+        self._timers_at = 0.0
+        self._timers_text = ""
 
     def _live_session(self):
         return getattr(self.app, "session", None) or self._session
+
+    def timers_summary(self, session) -> str:
+        """The timer line for the footer: kept for half a second, and dropped the moment the session changes.
+        starting a timer (`/timer …`) means a second of staleness, so the cache is short and bounds the cost."""
+        if session is not self._timers_session:
+            self._timers_session = session
+            self._timers_at = 0.0
+        now = time.time()
+        if self._timers_at and now - self._timers_at < TIMER_SUMMARY_SECONDS:
+            return self._timers_text
+        from . import timers as timers_mod
+
+        self._timers_text = timers_mod.summary(session)
+        self._timers_at = now
+        return self._timers_text
 
     def refresh_text(self) -> None:
         try:
@@ -983,14 +1173,29 @@ class StatusLine(Static):
             else:
                 mode = f"[b {RED}]AUTO-APPROVE ALL[/]"
             from . import timers as timers_mod
+
             timer = timers_mod.summary(session)
             from . import testrun as testrun_mod
-            activity = getattr(self.app, "activity", None)        # during a turn the activity line already draws the bar
-            tests = "" if getattr(activity, "display", False) else testrun_mod.summary(int(time.time() * 2), 12)
-            segments = [(f"[b {GOLD}]{timer}[/]", timer)] if timer else []      # first: it is what you're watching
+
+            activity = getattr(
+                self.app, "activity", None
+            )  # during a turn the activity line already draws the bar
+            tests = (
+                ""
+                if getattr(activity, "display", False)
+                else testrun_mod.summary(int(time.time() * 2), 12)
+            )
+            segments = (
+                [(f"[b {GOLD}]{timer}[/]", timer)] if timer else []
+            )  # first: it is what you're watching
             if getattr(self.app, "_sidequest", None) is not None:
-                segments.insert(0, (f"[b {YELLOW}]SIDEQUEST[/] [{MUTED}]/sidequest: back[/]",
-                                    "SIDEQUEST /sidequest: back"))
+                segments.insert(
+                    0,
+                    (
+                        f"[b {YELLOW}]SIDEQUEST[/] [{MUTED}]/sidequest: back[/]",
+                        "SIDEQUEST /sidequest: back",
+                    ),
+                )
             if tests:
                 segments.insert(0, (f"[b {GOLD}]{tests}[/]", tests))
             segments += [
@@ -998,7 +1203,10 @@ class StatusLine(Static):
                 (f"[{FAINT}]ctrl+b[/] [{MUTED}]sidebar[/]", "ctrl+b sidebar"),
                 (f"[{FAINT}]/[/] [{MUTED}]commands[/]", "/ commands"),
                 (mode, "mode"),
-                (f"[{MUTED}]{getattr(session, 'agent_mode', 'solo')}[/]", getattr(session, "agent_mode", "solo")),
+                (
+                    f"[{MUTED}]{getattr(session, 'agent_mode', 'solo')}[/]",
+                    getattr(session, "agent_mode", "solo"),
+                ),
                 (f"[{MUTED}]ctx {pct}%[/]", f"ctx {pct}%"),
             ]
             width = max(self.size.width - 4, 20) if self.size.width else 200
@@ -1017,10 +1225,33 @@ class StatusLine(Static):
         self.refresh_text()
 
 
+def _stat_token(path) -> tuple | None:
+    """(mtime_ns, size) of a file, or None when it is missing/unreadable: the cheap 'did this change?' key."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def status_invalidation_token(cwd: str) -> tuple:
+    """What the 1 Hz status tick depends on but does not keep in memory: the todo file and the spend ledger.
+    A change here (or the files appearing/disappearing) makes the token differ, so the cached state is redropped."""
+    from . import spend
+    from . import todo as todo_mod
+
+    return (
+        _stat_token(todo_mod.todo_path(cwd)),
+        _stat_token(spend._path("spend.json")),
+        _stat_token(spend._path("spend-remote.json")),
+    )
+
+
 def spend_rows(settings, inner: int, in_use: set) -> list[str]:
     """SPEND: this cycle's bill for the accounts paying for the model at work now (none while a local model works);
     ≈ marks an estimate, the colour how close it is to the limit. /usage lists every account."""
     from . import spend
+
     if not in_use:
         return []
     rows = [r for r in spend.snapshot(settings) if r["account"] in in_use]
@@ -1030,15 +1261,25 @@ def spend_rows(settings, inner: int, in_use: set) -> list[str]:
     warn = spend.warn_at(settings)
     for r in rows:
         mark = "" if r["source"] == "provider" else "≈"
-        figure = mark + spend.money(r["usd"]) + (f" / {spend.money(r['limit'])}" if r["limit"] else "")
-        if r["limit"] and r.get("limit_source") == "plan" and len(r["account"]) + len(figure) + 6 <= inner:
-            figure += " plan"        # the budget follows the provider's plan (+ bought credits), not config.toml
+        figure = (
+            mark
+            + spend.money(r["usd"])
+            + (f" / {spend.money(r['limit'])}" if r["limit"] else "")
+        )
+        if (
+            r["limit"]
+            and r.get("limit_source") == "plan"
+            and len(r["account"]) + len(figure) + 6 <= inner
+        ):
+            figure += " plan"  # the budget follows the provider's plan (+ bought credits), not config.toml
         name = fit(r["account"], max(4, inner - len(figure) - 1))
         colour = TEXT
         if r["limit"]:
             share = r["usd"] / r["limit"]
             colour = RED if share >= 1 else (YELLOW if share >= warn else TEXT)
-        out.append(f"[{MUTED}]{name}[/]{' ' * max(1, inner - len(name) - len(figure))}[{colour}]{figure}[/]")
+        out.append(
+            f"[{MUTED}]{name}[/]{' ' * max(1, inner - len(name) - len(figure))}[{colour}]{figure}[/]"
+        )
         if r["limit"]:
             pct = min(999, r["pct"] or 0)
             out.append(f"{meter(min(100, pct), inner - 6)} [{colour}]{pct:>3}%[/]")
@@ -1046,26 +1287,42 @@ def spend_rows(settings, inner: int, in_use: set) -> list[str]:
             # the plan renews; then today's bill, and the day the money runs out at this week's pace
             left = f"{spend.money(r['left'])} left" if r.get("left") is not None else ""
             renews = f"renews {spend._day(r['renews'])}" if r.get("renews") else ""
-            out.append(f"[{colour if (r.get('left') or 1) <= 0 else MUTED}]{fit(' · '.join(p for p in (left, renews) if p), inner)}[/]")
-        out.append(f"[{MUTED}]{fit(f'today {spend.money(r['today'])} · ~{spend.money(r['per_day'])}/day', inner)}[/]")
+            out.append(
+                f"[{colour if (r.get('left') or 1) <= 0 else MUTED}]{fit(' · '.join(p for p in (left, renews) if p), inner)}[/]"
+            )
+        out.append(
+            f"[{MUTED}]{fit(f'today {spend.money(r['today'])} · ~{spend.money(r['per_day'])}/day', inner)}[/]"
+        )
         runway = spend.runway(r)
         if runway.startswith("runs out"):
             out.append(f"[{YELLOW}]{fit('⚠ ' + runway, inner)}[/]")
     return out
 
 
-WHERE_ICONS = {"ssh": "⇄", "docker": "▣", "podman": "▣", "k8s": "☸", "lxc": "▣", "container": "▣", "wsl": "❖"}
+WHERE_ICONS = {
+    "ssh": "⇄",
+    "docker": "▣",
+    "podman": "▣",
+    "k8s": "☸",
+    "lxc": "▣",
+    "container": "▣",
+    "wsl": "❖",
+}
 
 
 def where_rows(inner: int) -> list[str]:
     """One chip per place hexiel is running in (container, ssh session, ...): '▣ docker  sci-dev'.
     Nothing at all for a plain local terminal."""
     from .where import where
+
     rows = []
     for kind, name in where():
         label = f"{WHERE_ICONS.get(kind, '▣')} {kind}"
-        rows.append(f"[b {BLUE}]{label}[/] [{TEXT}]{fit(name, max(inner - len(label) - 1, 4))}[/]" if name
-                    else f"[b {BLUE}]{label}[/]")
+        rows.append(
+            f"[b {BLUE}]{label}[/] [{TEXT}]{fit(name, max(inner - len(label) - 1, 4))}[/]"
+            if name
+            else f"[b {BLUE}]{label}[/]"
+        )
     return rows
 
 
@@ -1074,6 +1331,9 @@ class Sidebar(Vertical):
 
     def __init__(self) -> None:
         super().__init__(id="sidebar")
+        self._last_todo = object()   # the todo line drawer last saw: the same text is not laid out twice
+        self._pending_disk_rows: list[str] = []
+        self._todo = Static("", id="sidebar-todo")
         self._body = Static("", id="sidebar-body")
         self._keys = Static(
             f"[{FAINT}]ctrl+p[/]  [{MUTED}]model[/]\n"
@@ -1082,13 +1342,17 @@ class Sidebar(Vertical):
             f"[{FAINT}]ctrl+c[/]  [{MUTED}]stop / quit[/]\n"
             f"[{FAINT}]esc esc[/] [{MUTED}]stop task[/]\n"
             f"[{FAINT}]/[/]       [{MUTED}]commands[/]",
-            id="sidebar-keys")
+            id="sidebar-keys",
+        )
 
     def compose(self) -> ComposeResult:
         yield self._body
+        yield Static("", id="sidebar-todo")
         yield self._keys
 
     def on_mount(self) -> None:
+        self._todo = self.query_one("#sidebar-todo", Static)
+        self._pending_disk_rows: list[str] = []
         self.refresh_text()
 
     def refresh_text(self) -> None:
@@ -1096,10 +1360,12 @@ class Sidebar(Vertical):
         if session is None:
             return
         from . import __version__
-        from . import todo as todo_mod
+
         home = str(Path.home())
         cwd = session.cwd
-        path = "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + "/") else cwd
+        path = (
+            "~" + cwd[len(home) :] if cwd == home or cwd.startswith(home + "/") else cwd
+        )
         project = Path(cwd).name or cwd
         branch = _git_branch(cwd)
         model = session.active_model or session.model_config.model
@@ -1107,7 +1373,9 @@ class Sidebar(Vertical):
         window = session.model_config.context_window
         tokens_now = session.tokens_now()
         pct = 100 * tokens_now // max(window, 1)
-        compact_at = int(100 * session.model_config.compact_share(session.settings.compact_threshold))
+        compact_at = int(
+            100 * session.model_config.compact_share(session.settings.compact_threshold)
+        )
         if getattr(session, "plan_mode", False):
             mode = f"[b {YELLOW}]plan mode[/]"
         elif not session.auto_approve:
@@ -1116,7 +1384,13 @@ class Sidebar(Vertical):
             mode = f"[{TEXT}]auto-approve[/] [{MUTED}]except commits[/]"
         else:
             mode = f"[b {RED}]auto-approve all[/]"
-        todo_line = todo_mod.summary_line(cwd)
+        state = self.app._cached_status_state()  # disk read only when todo.md / the spend ledger changed
+        todo_line = state[0]
+        if todo_line != self._last_todo:         # the same text laid out every second cost a full relayout
+            self._last_todo = todo_line
+            self._todo.display = bool(todo_line)
+            self._todo.update(f"[{MUTED}]{fit(todo_line, SIDEBAR_WIDTH - 4)}[/]" if todo_line else "")
+        self._pending_disk_rows = state[1]       # the spend block belongs under the live rows
         inner = SIDEBAR_WIDTH - 4
 
         rows = [
@@ -1145,9 +1419,9 @@ class Sidebar(Vertical):
         ]
         if getattr(self.app, "_sidequest", None) is not None:
             rows.append(f"[b {YELLOW}]sidequest[/] [{MUTED}]/sidequest: back[/]")
+        rows += self._pending_disk_rows            # spend, then the todo line: how the rail has always read
         if todo_line:
             rows.append(f"[{MUTED}]{fit(todo_line, inner)}[/]")
-        rows += spend_rows(session.settings, inner, session.accounts_in_use())
         self._body.update("\n".join(rows))
 
 
@@ -1161,9 +1435,9 @@ class CommandMenu(OptionList):
         super().__init__(id="cmd-menu")
         self.display = False
         self.can_focus = False
-        self._items: list[tuple[str, str]] = []   # (kind, value) parallel to options
-        self._path_token: str | None = None       # the path token the path rows expand
-        self._path_comps: list[dict] = []         # the full entries (is_dir etc.) for accept
+        self._items: list[tuple[str, str]] = []  # (kind, value) parallel to options
+        self._path_token: str | None = None  # the path token the path rows expand
+        self._path_comps: list[dict] = []  # the full entries (is_dir etc.) for accept
 
     def show_paths(self, token: str, comps: list[dict] | None) -> None:
         """Candidate paths for the token just before the cursor (complete.py built them).
@@ -1190,28 +1464,58 @@ class CommandMenu(OptionList):
         self.highlighted = 0
         self.display = True
 
-    def show_for(self, text: str, skills, profiles: dict, current: str, custom: dict | None = None) -> None:
-        rows: list[tuple[str, str, str]] = []      # (kind, value, label)
+    def show_for(
+        self,
+        text: str,
+        skills,
+        profiles: dict,
+        current: str,
+        custom: dict | None = None,
+    ) -> None:
+        rows: list[tuple[str, str, str]] = []  # (kind, value, label)
         if text.startswith("/model "):
             from .presets import PRESETS
-            q = text[len("/model "):].strip().lower()
+
+            q = text[len("/model ") :].strip().lower()
             adding = q.startswith("add")
             q = q[3:].strip() if adding else q
             if not adding:
                 for name, cfg in profiles.items():
                     if q in name.lower() or q in cfg.model.lower():
                         mark = " [green]● current[/]" if name == current else ""
-                        rows.append(("model", name, f"[b]{name:<18}[/b] [dim]{cfg.model}[/dim]{mark}"))
+                        rows.append(
+                            (
+                                "model",
+                                name,
+                                f"[b]{name:<18}[/b] [dim]{cfg.model}[/dim]{mark}",
+                            )
+                        )
             for group, name, label, fields, _ in PRESETS:
                 if name in profiles or not (q in name or q in label.lower()):
                     continue
-                need = f"  [dim]needs ${fields['api_key_env']}[/dim]" if fields.get("api_key_env") else ""
-                rows.append(("preset", name, f"[b]+ {name:<16}[/b] [dim]add preset ·[/dim] {label}{need}"))
+                need = (
+                    f"  [dim]needs ${fields['api_key_env']}[/dim]"
+                    if fields.get("api_key_env")
+                    else ""
+                )
+                rows.append(
+                    (
+                        "preset",
+                        name,
+                        f"[b]+ {name:<16}[/b] [dim]add preset ·[/dim] {label}{need}",
+                    )
+                )
         elif text.startswith("/") and " " not in text:
             q = text[1:].lower()
             cmds = [(n, a, d) for n, a, d in COMMANDS if n.startswith(q)]
-            fuzzy = len(q) >= 2   # contains-matches only once a couple of letters are typed
-            cmds += [(n, a, d) for n, a, d in COMMANDS if fuzzy and q in n and not n.startswith(q)]
+            fuzzy = (
+                len(q) >= 2
+            )  # contains-matches only once a couple of letters are typed
+            cmds += [
+                (n, a, d)
+                for n, a, d in COMMANDS
+                if fuzzy and q in n and not n.startswith(q)
+            ]
             for n, a, d in cmds:
                 pad = " " * max(22 - len(f"/{n} {a}"), 2)
                 rows.append(("cmd", n, f"[b]/{n}[/b] [dim]{a}[/dim]{pad}{d}"))
@@ -1219,18 +1523,34 @@ class CommandMenu(OptionList):
                 if name.startswith(q) or (fuzzy and q in name):
                     pad = " " * max(22 - len(f"/{name} {cmd.argument_hint}"), 2)
                     desc = cmd.description.replace("[", "(")[:70]
-                    rows.append(("custom", name, f"[b]/{name}[/b] [dim]{cmd.argument_hint.replace('[', '(')}[/dim]{pad}{desc}"))
+                    rows.append(
+                        (
+                            "custom",
+                            name,
+                            f"[b]/{name}[/b] [dim]{cmd.argument_hint.replace('[', '(')}[/dim]{pad}{desc}",
+                        )
+                    )
             for sk in skills:
                 if sk.name.lower().startswith(q) or (fuzzy and q in sk.name.lower()):
-                    desc = sk.description.replace("[", "(").splitlines()[0][:70] if sk.description else ""
+                    desc = (
+                        sk.description.replace("[", "(").splitlines()[0][:70]
+                        if sk.description
+                        else ""
+                    )
                     pad = " " * max(22 - len(f"/{sk.name} skill"), 2)
-                    rows.append(("skill", sk.name, f"[b]/{sk.name}[/b] [dim]skill[/dim]{pad}{desc}"))
+                    rows.append(
+                        (
+                            "skill",
+                            sk.name,
+                            f"[b]/{sk.name}[/b] [dim]skill[/dim]{pad}{desc}",
+                        )
+                    )
         if not rows:
             self.hide()
             return
-        key = tuple(rows)                          # (kind, value, label) triples drive the rebuild
+        key = tuple(rows)  # (kind, value, label) triples drive the rebuild
         if getattr(self, "_rowsig", None) == key:
-            return                                 # same rows as the last keystroke: no relayout
+            return  # same rows as the last keystroke: no relayout
         self._rowsig = key
         self.clear_options()
         self.add_options([Option(label) for _, _, label in rows])
@@ -1243,7 +1563,7 @@ class CommandMenu(OptionList):
             self.display = False
         self._items = []
         self._path_token = None
-        self._rowsig = None                        # next show rebuilds even for identical rows
+        self._rowsig = None  # next show rebuilds even for identical rows
 
     def selected(self) -> tuple[str, str] | None:
         if not self.display or self.highlighted is None or not self._items:
@@ -1251,11 +1571,15 @@ class CommandMenu(OptionList):
         return self._items[self.highlighted]
 
 
-_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"            # CSI (`ESC[…`)
-                     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC, BEL- or ST-terminated
-                     r"|\x1b[P^_].*?(?:\x1b\\|\x9c)"        # DCS/PM/APC, e.g. kitty graphics chunks
-                     r"|\x1b[@-Z\\-_]")                     # the remaining two-byte escapes
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069]")
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI (`ESC[…`)
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC, BEL- or ST-terminated
+    r"|\x1b[P^_].*?(?:\x1b\\|\x9c)"  # DCS/PM/APC, e.g. kitty graphics chunks
+    r"|\x1b[@-Z\\-_]"
+)  # the remaining two-byte escapes
+_CTRL_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069]"
+)
 _CHAFF_RE = re.compile(r"^(?=[^\x20\n\r]*$)(?=.*[;=])[\\?=:,;\[\]0-9iKGkOcmtvf]{1,40}$")
 
 
@@ -1287,16 +1611,18 @@ def prepare_terminal_graphics() -> None:
     try:
         import textual_image.renderable.tgp as tgp
         from textual_image._terminal import probe_terminal
-    except ImportError:                       # no view extra: thumbnails just aren't available
+    except ImportError:  # no view extra: thumbnails just aren't available
         return
     try:
         probe_terminal()
-    except Exception:                         # noqa: BLE001 - probing is best effort
+    except Exception:  # noqa: BLE001 - probing is best effort
         pass
     send = tgp._send_tgp_message
+
     def quiet_send(**kwargs) -> None:
-        kwargs.setdefault("q", 2)             # never ack image transmits to stdin
+        kwargs.setdefault("q", 2)  # never ack image transmits to stdin
         return send(**kwargs)
+
     tgp._send_tgp_message = quiet_send
 
 
@@ -1304,6 +1630,7 @@ def copy_selection(app, text: str) -> None:
     """Selected text -> the clipboard: OSC 52 (works over SSH) and the system helper (wl-copy/xclip/pbcopy),
     because some terminals and multiplexers ignore OSC 52."""
     from .clipboard import copy_text
+
     app.copy_to_clipboard(text)
     copy_text(text)
 
@@ -1324,19 +1651,31 @@ class PromptInput(TextArea):
             self.input = input
             self.value = value
 
-    BINDINGS = [Binding("up", "menu_up", show=False), Binding("down", "menu_down", show=False),
-                Binding("tab", "menu_complete", show=False), Binding("escape", "menu_close", show=False),
-                Binding("ctrl+v", "paste_image", show=False), Binding("alt+v", "paste_image", show=False),
-                Binding("ctrl+r", "history_search", show=False)]
+    BINDINGS = [
+        Binding("up", "menu_up", show=False),
+        Binding("down", "menu_down", show=False),
+        Binding("tab", "menu_complete", show=False),
+        Binding("escape", "menu_close", show=False),
+        Binding("ctrl+v", "paste_image", show=False),
+        Binding("alt+v", "paste_image", show=False),
+        Binding("ctrl+r", "history_search", show=False),
+    ]
 
-    PASTE_COLLAPSE_CHARS = 1500      # longer pastes collapse to a placeholder, expanded on send
+    PASTE_COLLAPSE_CHARS = (
+        1500  # longer pastes collapse to a placeholder, expanded on send
+    )
     PASTE_COLLAPSE_LINES = 15
 
     def __init__(self, placeholder: str = "", **kwargs) -> None:
         self._pastes: dict[str, str] = {}
-        self._copy_timer = None     # debounced select-to-copy (see _watch_selection)
-        super().__init__(placeholder=placeholder, soft_wrap=True, show_line_numbers=False,
-                         tab_behavior="focus", **kwargs)
+        self._copy_timer = None  # debounced select-to-copy (see _watch_selection)
+        super().__init__(
+            placeholder=placeholder,
+            soft_wrap=True,
+            show_line_numbers=False,
+            tab_behavior="focus",
+            **kwargs,
+        )
 
     @property
     def value(self) -> str:
@@ -1364,16 +1703,16 @@ class PromptInput(TextArea):
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         event.stop()
-        height = min(self.text.count("\n") + 1, 8) + 2   # grow with the text
+        height = min(self.text.count("\n") + 1, 8) + 2  # grow with the text
         if self.styles.height != height:
-            self.styles.height = height                   # reflows only when the height changed
+            self.styles.height = height  # reflows only when the height changed
         self.post_message(self.ValueChanged(self, self.text))
 
     async def _on_paste(self, event) -> None:
         event.stop()
         event.prevent_default()
         clean = sanitize_paste(event.text)
-        if not clean.strip():                    # an image-only clipboard arrives as an empty paste
+        if not clean.strip():  # an image-only clipboard arrives as an empty paste
             self.action_paste_image()
             return
         self._insert_paste(clean)
@@ -1390,7 +1729,10 @@ class PromptInput(TextArea):
         """Ctrl+V / Alt+V: paste what the system clipboard holds — an image becomes an attachment path,
         text is inserted like a terminal paste (long text collapses to a placeholder)."""
         from . import clipboard
-        path = clipboard.paste_clipboard_image(getattr(getattr(self.app, "session", None), "cwd", None) or os.getcwd())
+
+        path = clipboard.paste_clipboard_image(
+            getattr(getattr(self.app, "session", None), "cwd", None) or os.getcwd()
+        )
         if path:
             self.replace(f'"{path}" ' if " " in path else f"{path} ", *self.selection)
             return
@@ -1400,7 +1742,10 @@ class PromptInput(TextArea):
             self._insert_paste(clean)
             return
         hint = clipboard.missing_helper_hint()
-        self.app.notify(hint or "Nothing to paste: the clipboard has no text or image.", severity="warning")
+        self.app.notify(
+            hint or "Nothing to paste: the clipboard has no text or image.",
+            severity="warning",
+        )
 
     def _watch_selection(self, previous_selection, selection) -> None:
         """Select-to-copy: any text selected in the prompt (mouse drag, double-click,
@@ -1478,7 +1823,7 @@ class PromptInput(TextArea):
         if app._hist_pos + 1 < len(history):
             app._hist_pos += 1
             self.value = history[app._hist_pos]
-        else:                                       # past the newest: back to what was being typed
+        else:  # past the newest: back to what was being typed
             app._hist_pos = None
             draft, app._hist_draft = app._hist_draft, ""
             self.value = draft
@@ -1501,13 +1846,15 @@ class PromptInput(TextArea):
         app = self.app
         history = getattr(app, "_history", [])
         if not history:
-            app.notify("Nothing to recall: no messages sent in this session yet.",
-                       severity="warning")
+            app.notify(
+                "Nothing to recall: no messages sent in this session yet.",
+                severity="warning",
+            )
             return
 
         def picked(value) -> None:
             if value:
-                self.value = value                # the setter puts the caret at the end
+                self.value = value  # the setter puts the caret at the end
                 app._hist_pos = None
 
         app.push_screen(HistoryPicker(history), callback=picked)
@@ -1527,7 +1874,7 @@ class PromptInput(TextArea):
         idx = self.document.get_index_from_location(self.cursor_location)
         start = idx - len(token)
         if start < 0 or self.text[start:idx] != token:
-            return                              # stale menu (the text changed under it): ignore
+            return  # stale menu (the text changed under it): ignore
         loc = self.document.get_location_from_index
         self.replace(value, loc(start), loc(idx), maintain_selection_offset=False)
         end = loc(start + len(value))
@@ -1548,30 +1895,52 @@ class ActivityLine(Static):
     """Bottom-left "hexiel is working" line: spinner + verb + elapsed time + tokens. Hidden while idle."""
 
     FRAMES = "·✢✳✶✻✽✻✶✳✢"
-    WAITING = ["Thinking", "Working", "Planning", "Reading the codebase",
-               "Preparing changes", "Reviewing context", "Checking the details"]
-    TOOLS = {"grep": "Searching", "glob": "Searching",
-             "list": "Surveying", "map": "Surveying",
-             "read": "Reading", "file_info": "Inspecting",
-             "write": "Writing", "edit": "Editing",
-             "bash": "Running", "powershell": "Running",
-             "test": "Testing", "container": "Running containers",
-             "web_search": "Searching the web", "web_fetch": "Fetching the web",
-             "view_image": "Looking at an image", "image": "Working on an image", "video": "Working on a video",
-             "memory": "Remembering", "todo": "Updating the plan", "timer": "Setting a timer",
-             "gitlab_mr": "Preparing the merge request", "skill": "Loading a skill"}
+    WAITING = [
+        "Thinking",
+        "Working",
+        "Planning",
+        "Reading the codebase",
+        "Preparing changes",
+        "Reviewing context",
+        "Checking the details",
+    ]
+    TOOLS = {
+        "grep": "Searching",
+        "glob": "Searching",
+        "list": "Surveying",
+        "map": "Surveying",
+        "read": "Reading",
+        "file_info": "Inspecting",
+        "write": "Writing",
+        "edit": "Editing",
+        "bash": "Running",
+        "powershell": "Running",
+        "test": "Testing",
+        "container": "Running containers",
+        "web_search": "Searching the web",
+        "web_fetch": "Fetching the web",
+        "view_image": "Looking at an image",
+        "image": "Working on an image",
+        "video": "Working on a video",
+        "memory": "Remembering",
+        "todo": "Updating the plan",
+        "timer": "Setting a timer",
+        "gitlab_mr": "Preparing the merge request",
+        "skill": "Loading a skill",
+    }
 
     def __init__(self) -> None:
         super().__init__("", id="activity")
         self.display = False
         self._phase, self._verb, self._detail = "", "", ""
         self._started = self._verb_since = 0.0
-        self._chars = 0          # streamed text + thinking chars this turn
+        self._chars = 0  # streamed text + thinking chars this turn
         self._frame = 0
         self._timer = None
 
     def start(self) -> None:
         import random
+
         self._started = time.time()
         self._chars = 0
         self._set("waiting", random.choice(self.WAITING))
@@ -1588,14 +1957,19 @@ class ActivityLine(Static):
 
     def phase(self, phase: str, detail: str = "") -> None:
         import random
+
         if not self.display:
             return
         if phase == self._phase and phase != "tool":
             return
-        verb = {"thinking": "Thinking", "writing": "Writing",
-                "approval": "Waiting for your approval", "compacting": "Compacting context",
-                "tool": self.TOOLS.get(detail, f"Running {detail}"),
-                "waiting": random.choice(self.WAITING)}.get(phase, "Working")
+        verb = {
+            "thinking": "Thinking",
+            "writing": "Writing",
+            "approval": "Waiting for your approval",
+            "compacting": "Compacting context",
+            "tool": self.TOOLS.get(detail, f"Running {detail}"),
+            "waiting": random.choice(self.WAITING),
+        }.get(phase, "Working")
         self._set(phase, verb)
 
     def add_chars(self, n: int) -> None:
@@ -1615,6 +1989,7 @@ class ActivityLine(Static):
 
     def _spin(self) -> None:
         import random
+
         if not self.display:
             return
         self._frame += 1
@@ -1622,27 +1997,42 @@ class ActivityLine(Static):
         if self._phase == "limited":
             left = max(int(getattr(self, "_deadline", now) - now), 0)
             h, rem = divmod(left, 3600)
-            clock = (f"{h}h{rem // 60:02d}m" if h else f"{rem // 60}m{rem % 60:02d}s")
+            clock = f"{h}h{rem // 60:02d}m" if h else f"{rem // 60}m{rem % 60:02d}s"
             at = time.strftime("%H:%M", time.localtime(getattr(self, "_deadline", now)))
-            self.update(f"[{YELLOW}]⏸[/] [{TEXT}]Rate limited[/]  [{MUTED}]resuming in {clock} "
-                        f"(at {at}) ·[/] [b]ctrl+c[/b] [{MUTED}]to stop[/]")
+            self.update(
+                f"[{YELLOW}]⏸[/] [{TEXT}]Rate limited[/]  [{MUTED}]resuming in {clock} "
+                f"(at {at}) ·[/] [b]ctrl+c[/b] [{MUTED}]to stop[/]"
+            )
             return
         from . import testrun
-        if testrun.active():                 # a test suite is running: its progress bar is the activity
-            self.update(f"[{GOLD}]{self.FRAMES[self._frame % len(self.FRAMES)]}[/] "
-                        f"[b {TEXT}]{testrun.summary(self._frame // 2, 14)}[/]  [{MUTED}]· waiting costs no tokens · "
-                        f"[b]ctrl+c[/b] to stop[/]")
+
+        if (
+            testrun.active()
+        ):  # a test suite is running: its progress bar is the activity
+            self.update(
+                f"[{GOLD}]{self.FRAMES[self._frame % len(self.FRAMES)]}[/] "
+                f"[b {TEXT}]{testrun.summary(self._frame // 2, 14)}[/]  [{MUTED}]· waiting costs no tokens · "
+                f"[b]ctrl+c[/b] to stop[/]"
+            )
             return
         # long waits rotate the verb so the line visibly stays alive
         if self._phase == "waiting" and now - self._verb_since > 8:
-            self._set("waiting", random.choice([v for v in self.WAITING if v != self._verb]))
+            self._set(
+                "waiting", random.choice([v for v in self.WAITING if v != self._verb])
+            )
         spin = self.FRAMES[self._frame % len(self.FRAMES)]
         bits = [f"{int(now - self._started)}s"]
         if self._chars:
             bits.append(f"~{self._chars // 4} tokens")
-        bits.append("[b]ctrl+c[/b] to stop" if self._phase != "approval" else "[b]y[/b]/[b]a[/b]/[b]n[/b]")
-        self.update(f"[{GOLD}]{spin}[/] [b {TEXT}]{self._verb}[/]  "
-                    f"[{MUTED}]({' · '.join(bits)})[/]")
+        bits.append(
+            "[b]ctrl+c[/b] to stop"
+            if self._phase != "approval"
+            else "[b]y[/b]/[b]a[/b]/[b]n[/b]"
+        )
+        self.update(
+            f"[{GOLD}]{spin}[/] [b {TEXT}]{self._verb}[/]  "
+            f"[{MUTED}]({' · '.join(bits)})[/]"
+        )
 
 
 class Banner(Static):
@@ -1651,6 +2041,7 @@ class Banner(Static):
     def __init__(self, cwd: str) -> None:
         super().__init__("", id="banner")
         from . import __version__
+
         self._version = __version__
         self._mode = ""
         self.retarget(cwd)
@@ -1658,7 +2049,9 @@ class Banner(Static):
     def retarget(self, cwd: str, mode: str = "") -> None:
         home = str(Path.home())
         self._cwd = cwd
-        self._path = "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + "/") else cwd
+        self._path = (
+            "~" + cwd[len(home) :] if cwd == home or cwd.startswith(home + "/") else cwd
+        )
         self._project = Path(cwd).name or cwd
         self._mode = mode
         if self.is_mounted:
@@ -1673,12 +2066,14 @@ class Banner(Static):
     def refresh_text(self) -> None:
         width = max(self.size.width - 4, 20) if self.size.width else 200
         branch = _git_branch(self._cwd)
-        left = (f"[b {ACCENT}]◆[/] [b {TEXT}]hexiel[/] [{FAINT}]v{self._version}[/]"
-                f"   [{FAINT}]│[/]   [b {TEXT}]{fit(self._project, 28)}[/]")
+        left = (
+            f"[b {ACCENT}]◆[/] [b {TEXT}]hexiel[/] [{FAINT}]v{self._version}[/]"
+            f"   [{FAINT}]│[/]   [b {TEXT}]{fit(self._project, 28)}[/]"
+        )
         tail = f"   [{FAINT}]│[/]   [{MUTED}]⎇ {fit(branch, 22)}[/]" if branch else ""
         if self._mode:
             tail += f"   {self._mode}"
-        parent = self._path[:max(len(self._path) - len(self._project), 0)]
+        parent = self._path[: max(len(self._path) - len(self._project), 0)]
         if len(parent) > 1 and len(left) + len(parent) + len(tail) + 8 <= width:
             left += f"  [{FAINT}]{fit(parent, width // 2)}[/]"
         self.update(left + tail)
@@ -1700,7 +2095,8 @@ class Welcome(Static):
             f"[{MUTED}]  ❯  fix the failing tests[/]\n"
             f"[{MUTED}]  ❯  refactor src/{project}.py[/]\n\n"
             f"[{FAINT}]Enter sends · Shift+Enter adds a line · @file.png attaches an image[/]",
-            id="welcome")
+            id="welcome",
+        )
 
 
 class HexielTUI(App):
@@ -1709,7 +2105,9 @@ class HexielTUI(App):
         Binding("ctrl+c", "cancel", "Cancel turn / quit", priority=True),
         Binding("ctrl+l", "clear_chat", "Clear chat", priority=True),
         Binding("ctrl+p", "pick_model", "Switch model", priority=True),
-        Binding("ctrl+b", "toggle_sidebar", "Toggle sidebar", priority=True, show=False),
+        Binding(
+            "ctrl+b", "toggle_sidebar", "Toggle sidebar", priority=True, show=False
+        ),
         Binding("shift+tab", "toggle_plan", "Plan / build mode", priority=True),
     ]
     CSS = """
@@ -1732,6 +2130,7 @@ class HexielTUI(App):
     #sidebar { width: 31; height: 100%; padding: 1 1 0 1;
                background: #11141a; border-right: solid #232834; }
     #sidebar-body { height: 1fr; }
+    #sidebar-todo { height: auto; margin-top: 1; }
     #sidebar-keys { height: auto; padding: 1 0 0 0; border-top: solid #232834; margin-top: 1; }
 
     #banner { width: 100%; height: 2; padding: 0 2; content-align: left middle;
@@ -1804,29 +2203,45 @@ class HexielTUI(App):
         self.session = session
         session.dismiss_approval = self._dismiss_approval
         self.skills = skills
-        self.slash_skills = slash_skills   # lowercase name -> skill
+        self.slash_skills = slash_skills  # lowercase name -> skill
         self._thread = None
         self._stream_wid = None
         self._stream_header = None
         self._stream_text = ""
-        self._rendered_stream = ""  # what the Markdown widget currently shows (paint only when it changes)
-        self._flush_timer = None    # coalesces streamed deltas into a few repaints a second
-        self._think_chars = 0       # reasoning chars this step (summarized in chat)
+        self._rendered_stream = (
+            ""  # what the Markdown widget currently shows (paint only when it changes)
+        )
+        self._flush_timer = (
+            None  # coalesces streamed deltas into a few repaints a second
+        )
+        self._think_chars = 0  # reasoning chars this step (summarized in chat)
         self._tool_widgets: dict[str, ToolLine] = {}
-        self._heal = None           # active self-heal: original session, workspace, incidents
-        self._heal_pending = None   # a reviewed-later fix waiting for /heal review
-        self._watch = None          # active /watch: keeps reacting to AI:/AI? comments on save
-        self._sidequest = None      # a /sidequest detour: the stashed main session and its input history
-        self._sidebar_forced: bool | None = None   # Ctrl+B overrides the responsive default
-        self._esc_armed_at = 0.0    # Esc pressed while a task runs: a second Esc stops it
-        self._chat = None           # cached widgets: query_one walks the whole DOM on every use
+        self._status_token: tuple | None = None  # invalidation key behind _status_cache
+        self._status_cache: tuple | None = None  # (todo line, spend rows, accounts in use)
+        self._heal = None  # active self-heal: original session, workspace, incidents
+        self._heal_pending = None  # a reviewed-later fix waiting for /heal review
+        self._watch = None  # active /watch: keeps reacting to AI:/AI? comments on save
+        self._sidequest = (
+            None  # a /sidequest detour: the stashed main session and its input history
+        )
+        self._sidebar_forced: bool | None = (
+            None  # Ctrl+B overrides the responsive default
+        )
+        self._esc_armed_at = 0.0  # Esc pressed while a task runs: a second Esc stops it
+        self._chat = None  # cached widgets: query_one walks the whole DOM on every use
         self._menu = None
         self._following = True
-        self._history: list[str] = []       # this session's inputs, newest last (↑/↓ recall)
-        self._hist_pos: int | None = None   # where ↑/↓ are in the history right now
-        self._hist_draft = ""               # the text being typed when ↑ was first pressed
-        self._profile_cache = (0.0, {})     # /model menu: config read at most every few seconds
-        self._commands_cache = (0.0, {})    # custom commands: the directory is walked at most every few seconds
+        self._history: list[str] = []  # this session's inputs, newest last (↑/↓ recall)
+        self._hist_pos: int | None = None  # where ↑/↓ are in the history right now
+        self._hist_draft = ""  # the text being typed when ↑ was first pressed
+        self._profile_cache = (
+            0.0,
+            {},
+        )  # /model menu: config read at most every few seconds
+        self._commands_cache = (
+            0.0,
+            {},
+        )  # custom commands: the directory is walked at most every few seconds
 
     @property
     def chat(self) -> "ChatScroll":
@@ -1864,7 +2279,9 @@ class HexielTUI(App):
                 yield ActivityLine()
                 yield CommandMenu()
                 with Horizontal(id="input-row"):
-                    yield PromptInput(placeholder="Ask hexiel…  (type / for commands)", id="prompt")
+                    yield PromptInput(
+                        placeholder="Ask hexiel…  (type / for commands)", id="prompt"
+                    )
                 yield StatusLine(self.session)
 
     def on_mount(self) -> None:
@@ -1879,11 +2296,12 @@ class HexielTUI(App):
         chat = self.chat
         chat.mount(Welcome(self.session.cwd))
         self.replay_history()
-        chat.anchor()               # follow the newest messages until you scroll up
+        chat.anchor()  # follow the newest messages until you scroll up
         self._refresh_status()
         self._inbox_notice()
         if not os.environ.get("HEXIEL_NO_UPDATE_CHECK"):
             from . import updater
+
             if updater.auto_enabled(self.session.settings) and os.name != "nt":
                 self._auto_net_at = 0.0
                 self._auto_idle_since: float | None = None
@@ -1922,12 +2340,19 @@ class HexielTUI(App):
             if role == "user":
                 body = msg.get("content", "")
                 if body.startswith("<auto-compaction>"):
-                    chat.mount(Static("— earlier history auto-compacted —", classes="note"))
+                    chat.mount(
+                        Static("— earlier history auto-compacted —", classes="note")
+                    )
                 elif strip_env_note(body).strip():
-                    self.add_user_msg(strip_env_note(body).removeprefix(STEERING_NOTE)[:2000], stamp(msg.get("ts")))   # env note + steering marker are bookkeeping, not the user's words
+                    self.add_user_msg(
+                        strip_env_note(body).removeprefix(STEERING_NOTE)[:2000],
+                        stamp(msg.get("ts")),
+                    )  # env note + steering marker are bookkeeping, not the user's words
             elif role == "assistant":
                 # the model's text precedes the tool calls it then makes
-                text = leaks.strip_leaks(msg.get("content", ""))     # chats saved before leaked calls were filtered
+                text = leaks.strip_leaks(
+                    msg.get("content", "")
+                )  # chats saved before leaked calls were filtered
                 if text.strip():
                     chat.mount(ResponseHeader(stamp(msg.get("ts"))))
                     chat.mount(Markdown(text, classes="assistant-msg"))
@@ -1940,15 +2365,32 @@ class HexielTUI(App):
                 card = msg.get("graphics") or {}
                 if card.get("kind") == "weather":
                     from .graphics import tui_lines
-                    chat.mount(Static("\n".join(tui_lines(card)).replace("[", "\\["),
-                                      classes="note weather"))
+
+                    chat.mount(
+                        Static(
+                            "\n".join(tui_lines(card)).replace("[", "\\["),
+                            classes="note weather",
+                        )
+                    )
             elif role == "tool":
                 wid = pending.get(msg.get("tool_call_id", ""))
                 if wid is not None:
-                    call = next((c for m in self.session.messages if m.get("tool_calls", [])
-                                 for c in m["tool_calls"] if c["id"] == msg.get("tool_call_id")), {})
-                    wid.complete(call_short(call), msg.get("content", ""),
-                                 bool(msg.get("is_error")), 0.0)
+                    call = next(
+                        (
+                            c
+                            for m in self.session.messages
+                            if m.get("tool_calls", [])
+                            for c in m["tool_calls"]
+                            if c["id"] == msg.get("tool_call_id")
+                        ),
+                        {},
+                    )
+                    wid.complete(
+                        call_short(call),
+                        msg.get("content", ""),
+                        bool(msg.get("is_error")),
+                        0.0,
+                    )
 
     # ---------------------------------------------------------------- input
 
@@ -1956,8 +2398,13 @@ class HexielTUI(App):
         text = event.value
         if text.startswith("/") and "\n" not in text:
             profiles = self._cached_profiles() if text.startswith("/model ") else {}
-            self.menu.show_for(text, self.skills, profiles,
-                               self.session.model_config.name, self._cached_commands())
+            self.menu.show_for(
+                text,
+                self.skills,
+                profiles,
+                self.session.model_config.name,
+                self._cached_commands(),
+            )
             return
         self._maybe_path_menu()
 
@@ -1966,6 +2413,7 @@ class HexielTUI(App):
         paths, anything containing a /); hide it for prose. Suppressed while ↑/↓ browses
         history — recalled entries often end in paths and the menu would steal the keys."""
         from . import complete
+
         if getattr(self, "_hist_pos", None) is not None:
             self.menu.hide()
             return
@@ -1975,7 +2423,7 @@ class HexielTUI(App):
             self.menu.hide()
             return
         cache = getattr(self, "_dir_cache", None)
-        if cache is None:                          # one listing cache per app lifetime
+        if cache is None:  # one listing cache per app lifetime
             self._dir_cache = complete.cache_keeper()
             cache = self._dir_cache
         comps = complete.completions(token, self.session.cwd, cache)
@@ -1983,7 +2431,7 @@ class HexielTUI(App):
             self.menu.hide()
             return
         if self.menu._path_token == token and self.menu.display:
-            return                                     # already showing exactly these rows
+            return  # already showing exactly these rows
         self.menu.show_paths(token, comps)
 
     MENU_CACHE_SECONDS = 3.0
@@ -1995,6 +2443,7 @@ class HexielTUI(App):
         now = time.time()
         if now - at > self.MENU_CACHE_SECONDS:
             from .config import load_config
+
             try:
                 value = load_config().models
             except SystemExit:
@@ -2008,6 +2457,7 @@ class HexielTUI(App):
         now = time.time()
         if now - at > self.MENU_CACHE_SECONDS:
             from . import commands as commands_mod
+
             value = commands_mod.discover(self.session.cwd)
             self._commands_cache = (now, value)
         return self._commands_cache[1]
@@ -2021,13 +2471,14 @@ class HexielTUI(App):
     def accept_menu(self, run: bool) -> bool:
         """Apply the highlighted menu entry. Returns True when it consumed the key."""
         from . import complete
+
         menu = self.menu
         picked = menu.selected()
         if not picked:
             return False
         kind, value = picked
         prompt = self.prompt
-        if kind == "path":                     # complete in place; keep editing (never submit)
+        if kind == "path":  # complete in place; keep editing (never submit)
             token, entry = menu._path_token, value
             comps = getattr(menu, "_path_comps", None)
             if token and entry and comps:
@@ -2036,7 +2487,9 @@ class HexielTUI(App):
                     prompt.accept_path(token, complete.finish(token, finisher))
             menu.hide()
             return True
-        takes_arg = kind in ("skill", "custom") or any(n == value and a for n, a, _ in COMMANDS)
+        takes_arg = kind in ("skill", "custom") or any(
+            n == value and a for n, a, _ in COMMANDS
+        )
         if kind == "model":
             line, run_now = f"/model {value}", run
         elif kind == "preset":
@@ -2066,7 +2519,7 @@ class HexielTUI(App):
         self._remember(text)
         self._hist_pos = None
         self._hist_draft = ""
-        self.chat.anchor()          # sending something means you're following the reply again
+        self.chat.anchor()  # sending something means you're following the reply again
         text = self.maybe_command(text)
         if not text:
             return
@@ -2075,7 +2528,7 @@ class HexielTUI(App):
         self.show_attachments(text)
         self._start_turn(text)
 
-    HISTORY_MAX = 25              # the recall window: the last 25 things you sent this session
+    HISTORY_MAX = 25  # the recall window: the last 25 things you sent this session
 
     def _remember(self, text: str) -> None:
         """Track what you sent for ↑/↓ recall. Attachments are named in the text (path/@file.png),
@@ -2083,7 +2536,7 @@ class HexielTUI(App):
         if not text or self._history[-1:] == [text]:
             return
         self._history.append(text)
-        del self._history[:-self.HISTORY_MAX]
+        del self._history[: -self.HISTORY_MAX]
 
     def remove_welcome(self) -> None:
         chat = self.chat
@@ -2095,6 +2548,7 @@ class HexielTUI(App):
     def show_attachments(self, text: str) -> None:
         """Images and PDFs named in a message appear under it, so you can see what you attached."""
         from . import media
+
         for info in media.attachments_in(text, self.session.cwd):
             self.mount_attachment(info)
 
@@ -2110,32 +2564,66 @@ class HexielTUI(App):
             return text
         cmd, _, arg = text[1:].partition(" ")
         arg = arg.strip()
-        if cmd in ("delegate", "solo", "cloud"):       # handled by the session itself (it parses the prefix)
+        if cmd in (
+            "delegate",
+            "solo",
+            "cloud",
+        ):  # handled by the session itself (it parses the prefix)
             return text
         handler = {
-            "help": self.cmd_help, "clear": self.cmd_clear, "compact": self.cmd_compact,
+            "help": self.cmd_help,
+            "clear": self.cmd_clear,
+            "compact": self.cmd_compact,
             "sidequest": self.cmd_sidequest,
-            "fork": self.cmd_fork, "share": self.cmd_share, "watch": self.cmd_watch,
+            "fork": self.cmd_fork,
+            "share": self.cmd_share,
+            "watch": self.cmd_watch,
             "wt": self.cmd_wt,
-            "config": self.cmd_config, "update": self.cmd_update, "mcp": self.cmd_mcp,
-            "prompt": self.cmd_prompt, "context": self.cmd_context,
-            "plan": self.cmd_plan, "mode": self.cmd_mode, "permissions": self.cmd_permissions,
-            "undo": self.cmd_undo, "usage": self.cmd_usage, "spend": self.cmd_spend, "accounts": self.cmd_accounts, "toolmodels": self.cmd_toolmodels, "jobs": self.cmd_jobs, "knowledge": self.cmd_knowledge, "doctor": self.cmd_doctor, "import": self.cmd_import, "inbox": self.cmd_inbox, "team": self.cmd_team, "marketplace": self.cmd_marketplace,
-            "model": self.cmd_model, "models": self.cmd_models, "auto": self.cmd_auto,
-            "memory": self.cmd_memory, "skills": self.cmd_skills,
-            "ship": self.cmd_ship, "heal": self.cmd_heal,
+            "config": self.cmd_config,
+            "update": self.cmd_update,
+            "mcp": self.cmd_mcp,
+            "prompt": self.cmd_prompt,
+            "context": self.cmd_context,
+            "plan": self.cmd_plan,
+            "mode": self.cmd_mode,
+            "permissions": self.cmd_permissions,
+            "undo": self.cmd_undo,
+            "usage": self.cmd_usage,
+            "spend": self.cmd_spend,
+            "accounts": self.cmd_accounts,
+            "toolmodels": self.cmd_toolmodels,
+            "jobs": self.cmd_jobs,
+            "knowledge": self.cmd_knowledge,
+            "doctor": self.cmd_doctor,
+            "import": self.cmd_import,
+            "inbox": self.cmd_inbox,
+            "team": self.cmd_team,
+            "marketplace": self.cmd_marketplace,
+            "model": self.cmd_model,
+            "models": self.cmd_models,
+            "auto": self.cmd_auto,
+            "memory": self.cmd_memory,
+            "skills": self.cmd_skills,
+            "ship": self.cmd_ship,
+            "heal": self.cmd_heal,
             "remote-control": self.cmd_remote_control,
-            "bug": self.cmd_bug, "feature": self.cmd_feature, "bugs": self.cmd_bugs,
+            "bug": self.cmd_bug,
+            "feature": self.cmd_feature,
+            "bugs": self.cmd_bugs,
             "setup-gitlab": self.cmd_setup_gitlab,
-            "exit": self.cmd_exit, "quit": self.cmd_exit,
+            "exit": self.cmd_exit,
+            "quit": self.cmd_exit,
         }.get(cmd)
         from . import commands as commands_mod
+
         custom = commands_mod.discover(self.session.cwd)
         if cmd in custom and not handler:
             return custom[cmd].render(arg)
         if cmd in self.slash_skills:
-            return f'Use the "{cmd}" skill for this request: {arg or text}\n' \
-                   "(invoke it with the skill tool and follow its instructions)"
+            return (
+                f'Use the "{cmd}" skill for this request: {arg or text}\n'
+                "(invoke it with the skill tool and follow its instructions)"
+            )
         if handler:
             handler(arg)
             return None
@@ -2144,9 +2632,14 @@ class HexielTUI(App):
 
     def cmd_help(self, arg: str) -> None:
         lines = [f"/{n} {a}".ljust(22) + d for n, a, d in COMMANDS]
-        lines.append("/<skill> <request>".ljust(22) + "run any installed skill (/skills lists them)")
+        lines.append(
+            "/<skill> <request>".ljust(22)
+            + "run any installed skill (/skills lists them)"
+        )
         lines.append("")
-        lines.append("Attach a screenshot by typing its path, e.g. @shot.png — Ctrl+C stops a turn.")
+        lines.append(
+            "Attach a screenshot by typing its path, e.g. @shot.png — Ctrl+C stops a turn."
+        )
         self.add_note("\n".join(line.replace("[", "\\[") for line in lines))
 
     def cmd_clear(self, arg: str) -> None:
@@ -2162,13 +2655,16 @@ class HexielTUI(App):
         if self._thread and self._thread.is_alive():
             self.add_note("finish or Ctrl+C the current turn first, then /sidequest")
             return
-        if self._sidequest is not None:          # already away: this command is the way back
+        if self._sidequest is not None:  # already away: this command is the way back
             self._leave_sidequest()
             return
         old = self.session
         from .main import build_session
+
         try:
-            aside = build_session(old.cwd, None, reuse=old)   # reuse: MCP servers and tools are not started twice
+            aside = build_session(
+                old.cwd, None, reuse=old
+            )  # reuse: MCP servers and tools are not started twice
         except Exception as exc:  # noqa: BLE001 - a bad profile must not break the chat it is leaving
             self.add_note(f"could not start a sidequest: {exc!r}")
             return
@@ -2180,20 +2676,28 @@ class HexielTUI(App):
         aside.auto_approve = old.auto_approve
         aside.guard_commits = old.guard_commits
         aside.agent_mode = old.agent_mode
-        aside.ephemeral = True                   # Session.save writes nothing: the detour is discarded on return
-        old.save()                               # everything in the main chat is safe before we leave it
-        self._sidequest = {"session": old, "history": self._history,
-                           "hist_pos": self._hist_pos, "hist_draft": self._hist_draft}
+        aside.ephemeral = (
+            True  # Session.save writes nothing: the detour is discarded on return
+        )
+        old.save()  # everything in the main chat is safe before we leave it
+        self._sidequest = {
+            "session": old,
+            "history": self._history,
+            "hist_pos": self._hist_pos,
+            "hist_draft": self._hist_draft,
+        }
         self.session = aside
         self._history, self._hist_pos, self._hist_draft = [], None, ""
         self._tool_widgets.clear()
         self.chat.remove_children()
         self.replay_history()
         self.chat.anchor()
-        self.add_note("⤳ sidequest — a separate, throwaway context. Your chat is saved and untouched; "
-                      "run /sidequest again to come back (the detour is discarded).")
+        self.add_note(
+            "⤳ sidequest — a separate, throwaway context. Your chat is saved and untouched; "
+            "run /sidequest again to come back (the detour is discarded)."
+        )
         self._refresh_status()
-        if arg:                                  # `/sidequest <question>` asks it straight away
+        if arg:  # `/sidequest <question>` asks it straight away
             self.remove_welcome()
             self.add_user_msg(arg)
             self.show_attachments(arg)
@@ -2213,7 +2717,9 @@ class HexielTUI(App):
         self.chat.remove_children()
         self.replay_history()
         self.chat.anchor()
-        self.add_note("↩ back to your chat — the sidequest was dropped, so none of it is in this context.")
+        self.add_note(
+            "↩ back to your chat — the sidequest was dropped, so none of it is in this context."
+        )
         self._refresh_status()
 
     def cmd_fork(self, arg: str) -> None:
@@ -2223,13 +2729,16 @@ class HexielTUI(App):
             self.add_note("finish or Ctrl+C the current turn first, then /fork")
             return
         from .session import fork_payload, real_turn_starts
+
         upto = None
         if arg:
             try:
                 upto = max(1, int(arg.split()[0]))
             except ValueError:
-                self.add_note("usage: /fork [turn] — branch this conversation from here, "
-                              "or keep only turns 1..N in the branch")
+                self.add_note(
+                    "usage: /fork [turn] — branch this conversation from here, "
+                    "or keep only turns 1..N in the branch"
+                )
                 return
         old = self.session
         data, kept = fork_payload(old, upto)
@@ -2238,6 +2747,7 @@ class HexielTUI(App):
             self.add_note("nothing to branch yet — no completed turn to fork from")
             return
         from .main import build_session
+
         try:
             forked = build_session(old.cwd, None, data, reuse=old)
         except Exception as exc:  # noqa: BLE001 - a bad profile must not ping the (un)forking UI
@@ -2250,11 +2760,15 @@ class HexielTUI(App):
         self.replay_history()
         self.chat.anchor()
         if upto is not None and kept < all_turns:
-            self.add_note(f"🌿 branched — turns 1..{kept} of {all_turns} into {forked.id}.json "
-                          f"(the original chat file keeps all {all_turns}; this tab now lives in the branch)")
+            self.add_note(
+                f"🌿 branched — turns 1..{kept} of {all_turns} into {forked.id}.json "
+                f"(the original chat file keeps all {all_turns}; this tab now lives in the branch)"
+            )
         else:
-            self.add_note(f"🌿 branched — {len(forked.messages)} messages split off into {forked.id}.json; "
-                          "the original chat file is untouched and this tab now lives in the branch")
+            self.add_note(
+                f"🌿 branched — {len(forked.messages)} messages split off into {forked.id}.json; "
+                "the original chat file is untouched and this tab now lives in the branch"
+            )
         self._refresh_status()
         return
 
@@ -2265,24 +2779,29 @@ class HexielTUI(App):
             self.add_note("nothing to share yet — this conversation is empty")
             return
         from . import share
+
         try:
             path = share.export_html(self.session, Path(arg) if arg else None)
         except Exception as exc:  # noqa: BLE001 - a bad path/arg must not break the chat
             self.add_note(f"could not write the transcript: {exc!r}")
             return
         from .config import home_data_dir
+
         where = str(path)
         home = str(Path.home())
         if where.startswith(home + "/"):
-            where = "~" + where[len(home) + 1:]
-        self.add_note(f"📄 transcript shared → {where}  (self-contained HTML — "
-                      "open it in a browser or attach it anywhere)")
+            where = "~" + where[len(home) + 1 :]
+        self.add_note(
+            f"📄 transcript shared → {where}  (self-contained HTML — "
+            "open it in a browser or attach it anywhere)"
+        )
 
     def cmd_watch(self, arg: str) -> None:
         """#29 /watch — react to AI:/AI? comments as you save files in any editor.
         /watch starts, /watch off (or /watch again) stops; the path it scans defaults
         to this project."""
         from . import watch as watch_mod
+
         arg = arg.strip()
         if self._watch is not None and (not arg or arg.lower() in ("off", "stop")):
             self._watch.stop()
@@ -2296,12 +2815,16 @@ class HexielTUI(App):
         if not Path(root).is_dir():
             self.add_note(f"no such directory: {root}")
             return
-        self._watch = watch_mod.Watcher(root, lambda p, n, k, t:
-                                        self._post(self._watch_submit, self._watch, p, n, k, t))
+        self._watch = watch_mod.Watcher(
+            root,
+            lambda p, n, k, t: self._post(self._watch_submit, self._watch, p, n, k, t),
+        )
         self._watch.start_background()
-        self.add_note(f"👁 watching {root} — write 'AI: do this' or 'AI? question' in any "
-                      f"file and save; hexiel acts on the save within {watch_mod.TICK:.0f}s. "
-                      "Stop with /watch off.")
+        self.add_note(
+            f"👁 watching {root} — write 'AI: do this' or 'AI? question' in any "
+            f"file and save; hexiel acts on the save within {watch_mod.TICK:.0f}s. "
+            "Stop with /watch off."
+        )
 
     def _watch_submit(self, watcher, path, line_no, kind, text) -> None:
         """Runs on the UI thread. A comment fires only if this is still the active
@@ -2317,33 +2840,50 @@ class HexielTUI(App):
         """#36 /wt — git worktree isolation: list, create, open (this tab moves into it),
         remove, prune. Sub+headless runs can use `worktree` / --worktree on their own."""
         from . import worktree as wt_mod
+
         sub, _, rest = arg.strip().partition(" ")
         sub, rest = sub.lower(), rest.strip()
         if not wt_mod.is_repo(self.session.cwd):
-            self.add_note(f"/wt needs a git repository — this chat runs in {self.session.cwd}")
+            self.add_note(
+                f"/wt needs a git repository — this chat runs in {self.session.cwd}"
+            )
             return
         if sub in ("", "list"):
             lines = ["worktrees:"]
             for w in wt_mod.list_worktrees(self.session.cwd):
                 mark = "①" if w.is_main else "·"
                 lines.append(f" {mark} {w.path}  [{w.branch or '(detached)'}]")
-            self.add_note("\n".join(lines) + "\ncreate with /wt create <name> ; open with /wt open <name>")
+            self.add_note(
+                "\n".join(lines)
+                + "\ncreate with /wt create <name> ; open with /wt open <name>"
+            )
             return
-        if self._thread and self._thread.is_alive() and sub in ("create", "open", "remove", "prune"):
+        if (
+            self._thread
+            and self._thread.is_alive()
+            and sub in ("create", "open", "remove", "prune")
+        ):
             self.add_note("finish or Ctrl+C the current turn first, then /wt " + sub)
             return
         if sub == "create":
             name, _, branch = rest.partition(" ")
             try:
-                w = wt_mod.create(self.session.cwd, name, branch=branch.strip(),
-                                  hooks=self.session.hooks, session_id=self.session.id,
-                                  on_note=self.add_note)
+                w = wt_mod.create(
+                    self.session.cwd,
+                    name,
+                    branch=branch.strip(),
+                    hooks=self.session.hooks,
+                    session_id=self.session.id,
+                    on_note=self.add_note,
+                )
             except (ValueError, subprocess.CalledProcessError) as exc:
                 self.add_note(str(getattr(exc, "stderr", "") or exc).strip()[:240])
                 return
-            self.add_note(f"🌿 worktree {w.path} ready on branch {w.branch or '(detached)'} — "
-                          f"open it with /wt open {w.path.name}; merge after review: "
-                          f"`git merge {w.branch}`")
+            self.add_note(
+                f"🌿 worktree {w.path} ready on branch {w.branch or '(detached)'} — "
+                f"open it with /wt open {w.path.name}; merge after review: "
+                f"`git merge {w.branch}`"
+            )
             return
         if sub == "open":
             if not rest:
@@ -2355,6 +2895,7 @@ class HexielTUI(App):
                 self.add_note(str(exc))
                 return
             from .main import build_session
+
             try:
                 opened = build_session(new_cwd, None, reuse=self.session)
             except Exception as exc:  # noqa: BLE001 - a bad profile must not ping the (un)opening UI
@@ -2366,8 +2907,10 @@ class HexielTUI(App):
             self.chat.remove_children()
             self.replay_history()
             self.chat.anchor()
-            self.add_note(f"🌿 now in worktree {new_cwd} — changes here never touch the main checkout "
-                          "(merge when reviewed: `git merge <branch>`)")
+            self.add_note(
+                f"🌿 now in worktree {new_cwd} — changes here never touch the main checkout "
+                "(merge when reviewed: `git merge <branch>`)"
+            )
             self._refresh_status()
             return
         if sub == "remove":
@@ -2382,15 +2925,19 @@ class HexielTUI(App):
         if sub == "prune":
             self.add_note(wt_mod.prune(self.session.cwd))
             return
-        self.add_note("usage: /wt [list] | create <name> [branch] | open <name> | remove <name> | prune")
+        self.add_note(
+            "usage: /wt [list] | create <name> [branch] | open <name> | remove <name> | prune"
+        )
 
     def cmd_compact(self, arg: str) -> None:
         from .llm import make_provider
+
         provider = make_provider(self.session.model_config, self.session.settings)
         self._start_bg(lambda: self.session.compact(provider, manual=True))
 
     def cmd_model(self, arg: str) -> None:
         from .config import load_config, ModelConfig
+
         cfg = load_config()
         if not arg:
             self.action_pick_model()
@@ -2403,23 +2950,36 @@ class HexielTUI(App):
 
             def done(scope) -> None:
                 if scope:
-                    self.add_note(settings_edit.apply(self.session, "profile", arg, scope))
+                    self.add_note(
+                        settings_edit.apply(self.session, "profile", arg, scope)
+                    )
                     self._refresh_status()
-            self.push_screen(ScopeScreen(f"Switch model to {arg} ({cfg.models[arg].model})"),
-                             callback=done)
+
+            self.push_screen(
+                ScopeScreen(f"Switch model to {arg} ({cfg.models[arg].model})"),
+                callback=done,
+            )
             return
         else:
             # on-the-fly profile: inherit the current openai-compatible endpoint
             base = self.session.model_config
             self.session.model_config = ModelConfig(
-                name=arg, provider="openai", base_url=base.base_url, model=arg,
-                context_window=base.context_window, max_output_tokens=base.max_output_tokens,
-                compact_threshold=base.compact_threshold)
-            self.add_note(f"profile '{arg}' created on the fly ({arg} @ {base.base_url})")
+                name=arg,
+                provider="openai",
+                base_url=base.base_url,
+                model=arg,
+                context_window=base.context_window,
+                max_output_tokens=base.max_output_tokens,
+                compact_threshold=base.compact_threshold,
+            )
+            self.add_note(
+                f"profile '{arg}' created on the fly ({arg} @ {base.base_url})"
+            )
         self._refresh_status()
 
     def _inbox_notice(self) -> None:
         from . import jobs
+
         box = jobs.inbox_dir()
         if not box.exists():
             return
@@ -2430,16 +2990,20 @@ class HexielTUI(App):
 
     def _check_update(self) -> None:
         from . import updater
+
         info = updater.check()
         if info["available"]:
             self._post(
-                self.add_note, f"[b]⬆ hexiel {info['latest']} is available[/b] "
-                f"(you have {info['current']}) — type /update to install it and restart")
+                self.add_note,
+                f"[b]⬆ hexiel {info['latest']} is available[/b] "
+                f"(you have {info['current']}) — type /update to install it and restart",
+            )
 
     def _auto_update_tick(self) -> None:
         """auto_update: install a new release in the background, then restart into it (resuming this chat) once
         the window has been idle for a minute — no turn running, no dialog open, nothing typed in the prompt."""
         from . import updater
+
         now = time.time()
         if now - self._auto_net_at > updater.AUTO_EVERY:
             self._auto_net_at = now
@@ -2451,7 +3015,10 @@ class HexielTUI(App):
                     note = ""
                 if note:
                     self._post(self.add_note, note)
-            threading.Thread(target=install, daemon=True, name="hexiel-auto-update").start()
+
+            threading.Thread(
+                target=install, daemon=True, name="hexiel-auto-update"
+            ).start()
         version = updater.stale()
         try:
             typed = bool(self.query_one("#prompt", PromptInput).value.strip())
@@ -2461,10 +3028,14 @@ class HexielTUI(App):
         if not version or busy or typed or len(self.screen_stack) > 1:
             self._auto_idle_since = None
             return
-        if self._auto_idle_since is None:             # idle now: restart on the next tick if it stays that way
+        if (
+            self._auto_idle_since is None
+        ):  # idle now: restart on the next tick if it stays that way
             self._auto_idle_since = now
-            self.add_note(f"⬆ hexiel {version} is installed — restarting into it in a minute while idle "
-                          "(this chat resumes; set auto_update = \"off\" in config.toml to stop this)")
+            self.add_note(
+                f"⬆ hexiel {version} is installed — restarting into it in a minute while idle "
+                '(this chat resumes; set auto_update = "off" in config.toml to stop this)'
+            )
             return
         self.add_note(f"restarting into hexiel {version}…")
         self.session.save()
@@ -2472,6 +3043,7 @@ class HexielTUI(App):
 
     def cmd_update(self, arg: str) -> None:
         from . import updater
+
         if self._thread and self._thread.is_alive():
             self.add_note("finish or Ctrl+C the current turn first, then /update")
             return
@@ -2479,38 +3051,54 @@ class HexielTUI(App):
         def work() -> None:
             info = updater.check(force=True)
             if not info["available"]:
-                self._post(self.add_note, f"hexiel {info['current']} is the newest release "
-                           f"(latest on GitLab: {info['latest'] or 'unknown'})")
+                self._post(
+                    self.add_note,
+                    f"hexiel {info['current']} is the newest release "
+                    f"(latest on GitLab: {info['latest'] or 'unknown'})",
+                )
                 return
             self._post(self.add_note, f"updating {info['current']} → {info['latest']}…")
             ok, log = updater.apply_update()
             self._post(self.add_note, log.replace("[", "\\["))
             if ok:
                 self._post(self._offer_restart, info["latest"])
+
         self.activity.start()
-        threading.Thread(target=lambda: (work(), self._post(self.activity.stop)),
-                         daemon=True).start()
+        threading.Thread(
+            target=lambda: (work(), self._post(self.activity.stop)), daemon=True
+        ).start()
 
     def _offer_restart(self, version: str, headline: str = "") -> None:
         def done(choice) -> None:
             if choice == "restart":
                 self.session.save()
                 self.exit(result="restart")
+
         self.push_screen(RestartScreen(version, headline), callback=done)
 
     def cmd_jobs(self, arg: str) -> None:
         from . import jobs
+
         items = jobs.load()
         if not items:
-            self.add_note("no scheduled jobs — just ask, e.g. \"every weekday at 8am, summarise "
-                          "reports/sales.csv and flag anything unusual\"")
+            self.add_note(
+                'no scheduled jobs — just ask, e.g. "every weekday at 8am, summarise '
+                'reports/sales.csv and flag anything unusual"'
+            )
             return
-        self.add_note("\n".join(jobs.describe(j).replace("[", "\\[") for j in items)
-                      + f"\nscheduler {'installed' if jobs.installed() else 'not installed yet'}")
+        self.add_note(
+            "\n".join(jobs.describe(j).replace("[", "\\[") for j in items)
+            + f"\nscheduler {'installed' if jobs.installed() else 'not installed yet'}"
+        )
 
     def cmd_inbox(self, arg: str) -> None:
         from . import jobs
-        files = sorted(jobs.inbox_dir().glob("*.md"), reverse=True)[:5] if jobs.inbox_dir().exists() else []
+
+        files = (
+            sorted(jobs.inbox_dir().glob("*.md"), reverse=True)[:5]
+            if jobs.inbox_dir().exists()
+            else []
+        )
         if not files:
             self.add_note("the inbox is empty — scheduled job results appear here")
             return
@@ -2521,19 +3109,26 @@ class HexielTUI(App):
 
     def cmd_marketplace(self, arg: str) -> None:
         from . import marketplace
+
         slow = arg.split()[:1] in (["add"], ["install"], ["update"], ["upgrade"])
 
         def work() -> None:
             text = marketplace.command(arg)
-            self.call_from_thread(self.add_note, "🧩 marketplace\n" + text.replace("[", "\\["))
+            self.call_from_thread(
+                self.add_note, "🧩 marketplace\n" + text.replace("[", "\\[")
+            )
+
         if slow:
             self.add_note("🧩 marketplace: working…")
         self.run_worker(work, thread=True, exclusive=False)
 
     def cmd_team(self, arg: str) -> None:
         board = getattr(self.session, "team_board", None)
-        self.add_note(board.render().replace("[", "\\[") if board else
-                      "no team yet — ask for one, e.g. \"have a backend and a reviewer agent work on this together\"")
+        self.add_note(
+            board.render().replace("[", "\\[")
+            if board
+            else 'no team yet — ask for one, e.g. "have a backend and a reviewer agent work on this together"'
+        )
 
     def cmd_undo(self, arg: str) -> None:
         if self._thread and self._thread.is_alive():
@@ -2543,26 +3138,39 @@ class HexielTUI(App):
         if not restored:
             self.add_note("nothing to undo — no checkpoint has file changes")
             return
-        self.add_note("↶ undid the last turn's file changes:\n" + "\n".join(restored)
-                      + "\n(when the repo is git, this also covers shell-command changes: the durable turn checkpoints)")
+        self.add_note(
+            "↶ undid the last turn's file changes:\n"
+            + "\n".join(restored)
+            + "\n(when the repo is git, this also covers shell-command changes: the durable turn checkpoints)"
+        )
 
     def cmd_remote_control(self, arg: str) -> None:
         """/remote-control [on|off|status] — drive this same chat from remote.hexiel.tech."""
         from . import remote_control as rc
+
         word = arg.lower()
         if word in ("off", "stop"):
-            threading.Thread(target=lambda: self._post(self.add_note, rc.stop(self.session)),
-                             daemon=True).start()
+            threading.Thread(
+                target=lambda: self._post(self.add_note, rc.stop(self.session)),
+                daemon=True,
+            ).start()
         elif word in ("auto", "manual"):
-            self.add_note(rc.set_mode(self.session, "auto" if word == "auto" else "off")
-                          + ("\nevery window you open now connects by itself; `/remote-control off` turns one off"
-                             if word == "auto" else "\nwindows connect only when you type /remote-control"))
+            self.add_note(
+                rc.set_mode(self.session, "auto" if word == "auto" else "off")
+                + (
+                    "\nevery window you open now connects by itself; `/remote-control off` turns one off"
+                    if word == "auto"
+                    else "\nwindows connect only when you type /remote-control"
+                )
+            )
             if word == "auto" and not rc.active(self.session):
                 self.cmd_remote_control("")
         elif word == "status" or rc.active(self.session):
             self.add_note(rc.status_text(self.session))
         elif not rc.signed_in():
-            self.add_note("Hexiel Remote needs an account first — sign in below (or choose Sign up).")
+            self.add_note(
+                "Hexiel Remote needs an account first — sign in below (or choose Sign up)."
+            )
             self.push_screen(RemoteLoginScreen(), callback=self._remote_login_done)
         else:
             self._remote_on()
@@ -2580,32 +3188,46 @@ class HexielTUI(App):
                 self._post(self.add_note, f"sign-in failed: {exc}")
                 return
             self._post(self._remote_on)
+
         self.add_note("signing in…")
         threading.Thread(target=work, daemon=True).start()
 
     def _auto_remote(self) -> None:
         """[settings] remote_control = "auto": this window joins Hexiel Remote by itself."""
         from . import remote_control as rc
-        if getattr(self.session.settings, "remote_control", "off") != "auto" or os.environ.get("HEXIEL_NO_REMOTE_AUTO"):
+
+        if getattr(
+            self.session.settings, "remote_control", "off"
+        ) != "auto" or os.environ.get("HEXIEL_NO_REMOTE_AUTO"):
             return
         if rc.signed_in():
             self._remote_on()
         else:
-            self.add_note("remote access is set to auto, but this machine isn't signed in to Hexiel Remote yet - "
-                          "type /remote-control once to sign in")
+            self.add_note(
+                "remote access is set to auto, but this machine isn't signed in to Hexiel Remote yet - "
+                "type /remote-control once to sign in"
+            )
 
     def _remote_on(self) -> None:
         from . import remote_control as rc
+
         self.add_note("connecting to Hexiel Remote…")
-        say = lambda text: self._post(self.add_note, "remote: " + text)      # noqa: E731
-        threading.Thread(target=lambda: self._post(
-            self.add_note, rc.start(self.session, driver=_RemoteDriver(self), say=say)), daemon=True).start()
+        say = lambda text: self._post(self.add_note, "remote: " + text)  # noqa: E731
+        threading.Thread(
+            target=lambda: self._post(
+                self.add_note,
+                rc.start(self.session, driver=_RemoteDriver(self), say=say),
+            ),
+            daemon=True,
+        ).start()
 
     def _dismiss_approval(self) -> None:
         """A browser answered the approval first: close the terminal's prompt."""
+
         def close() -> None:
             if isinstance(self.screen, ApproveScreen):
                 self.screen.dismiss("no")
+
         self._post(close)
 
     def _post(self, fn, *args, **kw) -> None:
@@ -2618,19 +3240,22 @@ class HexielTUI(App):
             return
 
         async def run() -> None:
-            with self._context():             # as call_from_thread does: widgets need the active app
+            with (
+                self._context()
+            ):  # as call_from_thread does: widgets need the active app
                 try:
                     fn(*args, **kw)
                 except Exception as exc:  # noqa: BLE001 - a widget bug must not kill the feed
                     if getattr(self, "_exit", False):
-                        return                # the window is closing: widgets are being torn down
+                        return  # the window is closing: widgets are being torn down
                     try:
                         self.add_note(f"ui error: {exc!r}")
                     except Exception:  # noqa: BLE001
                         pass
+
         try:
             asyncio.run_coroutine_threadsafe(run(), loop)
-        except RuntimeError:                  # closed in the meantime
+        except RuntimeError:  # closed in the meantime
             pass
 
     def on_unmount(self) -> None:
@@ -2643,26 +3268,37 @@ class HexielTUI(App):
     def cmd_bug(self, arg: str, kind: str = "bug") -> None:
         """/bug <what happened> and /feature <idea> — send it to the hexiel team."""
         from . import heal as heal_mod, reporter
+
         recent = heal_mod.unhealed(self.session.cwd, 3)
-        threading.Thread(target=lambda: self._post(
-            self.add_note, reporter.file_report(kind, arg, recent)), daemon=True).start()
+        threading.Thread(
+            target=lambda: self._post(
+                self.add_note, reporter.file_report(kind, arg, recent)
+            ),
+            daemon=True,
+        ).start()
 
     def cmd_feature(self, arg: str) -> None:
         self.cmd_bug(arg, "feature")
 
     def cmd_bugs(self, arg: str) -> None:
         from . import reporter
-        threading.Thread(target=lambda: self._post(
-            self.add_note, reporter.my_reports_text()), daemon=True).start()
+
+        threading.Thread(
+            target=lambda: self._post(self.add_note, reporter.my_reports_text()),
+            daemon=True,
+        ).start()
 
     def cmd_usage(self, arg: str) -> None:
         t = self.session.usage_totals
         fresh = t["prompt_tokens"] - t["cached_tokens"]
         share = 100 * t["cached_tokens"] // max(t["prompt_tokens"], 1)
-        self.add_note(f"this session: {t['requests']} request(s) · input {t['prompt_tokens']:,} tokens "
-                      f"({t['cached_tokens']:,} from cache = {share}%, {fresh:,} fresh) · "
-                      f"output {t['completion_tokens']:,} tokens · model {self.session.model_config.model}")
+        self.add_note(
+            f"this session: {t['requests']} request(s) · input {t['prompt_tokens']:,} tokens "
+            f"({t['cached_tokens']:,} from cache = {share}%, {fresh:,} fresh) · "
+            f"output {t['completion_tokens']:,} tokens · model {self.session.model_config.model}"
+        )
         from . import digest, spend
+
         if digest.summary_line(self.session):
             self.add_note(digest.summary_line(self.session))
         for line in spend.summary_lines(self.session.settings):
@@ -2670,27 +3306,40 @@ class HexielTUI(App):
 
     def cmd_spend(self, arg: str) -> None:
         from . import spend
+
         self.add_note(spend.command(self.session.settings, arg).replace("[", "\\["))
         self.query_one(Sidebar).refresh_text()
 
     def cmd_accounts(self, arg: str) -> None:
         from . import availability
+
         if not arg.strip():
             self.add_note(availability.command(self.session).replace("[", "\\["))
             return
         self.add_note("☁ checking the cloud accounts again…")
-        threading.Thread(target=lambda: self._post(self.add_note, availability.command(self.session, arg).replace("[", "\\[")),
-                         daemon=True, name="hexiel-accounts").start()
+        threading.Thread(
+            target=lambda: self._post(
+                self.add_note,
+                availability.command(self.session, arg).replace("[", "\\["),
+            ),
+            daemon=True,
+            name="hexiel-accounts",
+        ).start()
 
     def cmd_toolmodels(self, arg: str) -> None:
         from . import digest
+
         probe = arg.strip().lower() == "test"
         if not probe:
             self.add_note(digest.status_text(self.session))
             return
         self.add_note("timing each tool model…")
-        threading.Thread(target=lambda: self._post(self.add_note, digest.status_text(self.session, True)),
-                         daemon=True).start()
+        threading.Thread(
+            target=lambda: self._post(
+                self.add_note, digest.status_text(self.session, True)
+            ),
+            daemon=True,
+        ).start()
 
     def action_toggle_plan(self) -> None:
         """Shift+Tab: switch between plan mode (read-only) and build mode, like OpenCode's Tab."""
@@ -2699,57 +3348,86 @@ class HexielTUI(App):
     def cmd_plan(self, arg: str) -> None:
         self.session.plan_mode = not self.session.plan_mode
         if self.session.plan_mode:
-            self.add_note("📝 plan mode ON — hexiel will investigate and propose a plan without changing "
-                          "anything, then ask you to approve it. Shift+Tab or /plan switches to build mode.")
+            self.add_note(
+                "📝 plan mode ON — hexiel will investigate and propose a plan without changing "
+                "anything, then ask you to approve it. Shift+Tab or /plan switches to build mode."
+            )
         else:
-            self.add_note("🔨 build mode — hexiel can make changes again (Shift+Tab or /plan for plan mode)")
+            self.add_note(
+                "🔨 build mode — hexiel can make changes again (Shift+Tab or /plan for plan mode)"
+            )
         self.session.review_hold = False
         self._refresh_status()
 
     def cmd_mode(self, arg: str) -> None:
         from . import orchestrate
+
         self.add_note(orchestrate.set_mode(self.session, arg))
         self._refresh_status()
 
     def cmd_permissions(self, arg: str) -> None:
         r = self.session.rules
-        lines = [f"{kind}: " + (", ".join(getattr(r, kind)) or "—") for kind in ("deny", "ask", "allow")]
-        lines.append("add rules in config.toml [permissions] or .claude/settings.json — "
-                     "e.g. allow = [\"Bash(git status:*)\"], deny = [\"Read(./.env)\"]")
+        lines = [
+            f"{kind}: " + (", ".join(getattr(r, kind)) or "—")
+            for kind in ("deny", "ask", "allow")
+        ]
+        lines.append(
+            "add rules in config.toml [permissions] or .claude/settings.json — "
+            'e.g. allow = ["Bash(git status:*)"], deny = ["Read(./.env)"]'
+        )
         self.add_note("\n".join(line.replace("[", "\\[") for line in lines))
 
     def cmd_mcp(self, arg: str) -> None:
         from . import mcp_client
+
         if arg.startswith("add"):
             name = arg[3:].strip().lower()
             if name not in mcp_client.PRESETS:
-                self.add_note("MCP presets: " + ", ".join(f"{k} ({v[0]})" for k, v in mcp_client.PRESETS.items())
-                              + " — /mcp add <name>")
+                self.add_note(
+                    "MCP presets: "
+                    + ", ".join(f"{k} ({v[0]})" for k, v in mcp_client.PRESETS.items())
+                    + " — /mcp add <name>"
+                )
                 return
             cfg, note = mcp_client.add_preset(name, self.session.cwd)
-            self.add_note(f"added '{name}' to {self.session.cwd}/.mcp.json — starting it… ({note})")
+            self.add_note(
+                f"added '{name}' to {self.session.cwd}/.mcp.json — starting it… ({note})"
+            )
 
             def work() -> None:
                 started = mcp_client.start_servers([cfg])
                 if started and not started[0].error:
                     self.session.mcp_servers.extend(started)
                     self.session.tools.extend(mcp_client.tool_defs(started))
-                self._post(self.add_note, "\n".join(
-                    line.replace("[", "\\[") for line in mcp_client.status_lines(started)))
+                self._post(
+                    self.add_note,
+                    "\n".join(
+                        line.replace("[", "\\[")
+                        for line in mcp_client.status_lines(started)
+                    ),
+                )
+
             threading.Thread(target=work, daemon=True).start()
             return
         servers = getattr(self.session, "mcp_servers", [])
         if not servers:
-            self.add_note("no MCP servers configured — add them to <project>/.mcp.json "
-                          "(Claude Code format) or [mcp.servers.NAME] in config.toml")
+            self.add_note(
+                "no MCP servers configured — add them to <project>/.mcp.json "
+                "(Claude Code format) or [mcp.servers.NAME] in config.toml"
+            )
             return
-        self.add_note("\n".join(line.replace("[", "\\[") for line in mcp_client.status_lines(servers)))
+        self.add_note(
+            "\n".join(
+                line.replace("[", "\\[") for line in mcp_client.status_lines(servers)
+            )
+        )
 
     def cmd_config(self, arg: str) -> None:
         self.push_screen(ConfigScreen(self.session))
 
     def cmd_prompt(self, arg: str) -> None:
         from . import prompt_edit
+
         info = prompt_edit.get(self.session)
 
         def done(result) -> None:
@@ -2757,8 +3435,11 @@ class HexielTUI(App):
                 return
             kind, scope, text = result
             try:
-                self.add_note(prompt_edit.save(self.session, text, scope, carry_base_rules=True)
-                              if kind == "save" else prompt_edit.reset(self.session))
+                self.add_note(
+                    prompt_edit.save(self.session, text, scope, carry_base_rules=True)
+                    if kind == "save"
+                    else prompt_edit.reset(self.session)
+                )
             except ValueError as exc:
                 self.add_note(f"⚠ {exc}")
             self._refresh_status()
@@ -2776,18 +3457,26 @@ class HexielTUI(App):
                 keep = 3
             cleared = self.session.clear_old_tool_results(keep)
             if not cleared:
-                self.add_note("nothing to clear — the recent tool results stay; older ones would go")
+                self.add_note(
+                    "nothing to clear — the recent tool results stay; older ones would go"
+                )
                 return
-            self.add_note(f"🧹 cleared {cleared} old tool result(s) (recent {keep} rounds stay) "
-                          f"— history is shorter; `/context` to re-check")
+            self.add_note(
+                f"🧹 cleared {cleared} old tool result(s) (recent {keep} rounds stay) "
+                f"— history is shorter; `/context` to re-check"
+            )
         b = self.session.context_breakdown()
         window = max(mc.context_window, 1)
         used = self.session.tokens_now()
         rows = [("system prompt", b["system"]), ("tool definitions", b["tools"])]
-        rows += [(f"history: {role}", n) for role, n in sorted(b["messages"].items(),
-                                                               key=lambda kv: -kv[1])]
-        lines = [f"context: ~{used:,} of {window:,} tokens ({used * 100 // window}% of the window; "
-                 f"auto-compact at {share:.0%})"]
+        rows += [
+            (f"history: {role}", n)
+            for role, n in sorted(b["messages"].items(), key=lambda kv: -kv[1])
+        ]
+        lines = [
+            f"context: ~{used:,} of {window:,} tokens ({used * 100 // window}% of the window; "
+            f"auto-compact at {share:.0%})"
+        ]
         for label, n in rows:
             if n:
                 lines.append(f"  {label.ljust(28)} ~{n:,}")
@@ -2805,28 +3494,40 @@ class HexielTUI(App):
             def scoped(scope) -> None:
                 if not scope:
                     return
-                if fields:                      # new model: give it a profile first
+                if fields:  # new model: give it a profile first
                     from .config import ModelConfig
+
                     if scope == "permanent":
                         try:
                             settings_edit.add_profile(name, fields)
                         except ValueError:
-                            pass                # a profile by that name exists: just switch
-                        self.add_note(settings_edit.apply(self.session, "profile", name, scope))
+                            pass  # a profile by that name exists: just switch
+                        self.add_note(
+                            settings_edit.apply(self.session, "profile", name, scope)
+                        )
                     else:
                         self.session.model_config = ModelConfig(name=name, **fields)
                         self.add_note(f"Model → {found.model} (this session only)")
                 else:
-                    self.add_note(settings_edit.apply(self.session, "profile", name, scope))
+                    self.add_note(
+                        settings_edit.apply(self.session, "profile", name, scope)
+                    )
                 self._refresh_status()
-            self.push_screen(ScopeScreen(f"Switch to {found.model} ({found.endpoint.label})"),
-                             callback=scoped)
+
+            self.push_screen(
+                ScopeScreen(f"Switch to {found.model} ({found.endpoint.label})"),
+                callback=scoped,
+            )
+
         self.push_screen(ModelPicker(self.session.model_config.name), callback=chosen)
 
     def _add_preset(self, name: str) -> None:
         from . import presets, settings_edit
+
         if name not in presets.BY_NAME:
-            self.add_note("unknown preset — choose one of: " + ", ".join(presets.BY_NAME))
+            self.add_note(
+                "unknown preset — choose one of: " + ", ".join(presets.BY_NAME)
+            )
             return
         fields = presets.as_profile(name)
         try:
@@ -2844,14 +3545,25 @@ class HexielTUI(App):
             if scope:
                 self.add_note(settings_edit.apply(self.session, "profile", name, scope))
                 self._refresh_status()
-        self.push_screen(ScopeScreen(f"Switch to {name} ({fields['model']})"), callback=done)
+
+        self.push_screen(
+            ScopeScreen(f"Switch to {name} ({fields['model']})"), callback=done
+        )
 
     def cmd_auto(self, arg: str) -> None:
         """/auto cycles off -> everything except commits -> everything; or name one: /auto off|commits|all."""
         from . import settings_edit
         from .config import approve_mode
-        words = {"off": "off", "commits": "except-commits", "except-commits": "except-commits", "safe": "except-commits",
-                 "all": "all", "everything": "all", "on": "all"}
+
+        words = {
+            "off": "off",
+            "commits": "except-commits",
+            "except-commits": "except-commits",
+            "safe": "except-commits",
+            "all": "all",
+            "everything": "all",
+            "on": "all",
+        }
         now = approve_mode(self.session.auto_approve, self.session.guard_commits)
         if arg.strip():
             if arg.strip().lower() not in words:
@@ -2861,11 +3573,15 @@ class HexielTUI(App):
         else:
             new = {"off": "except-commits", "except-commits": "all", "all": "off"}[now]
         settings_edit.apply(self.session, "settings.auto_approve", new, "session")
-        self.add_note({"off": "auto-approve OFF — hexiel asks before edits and commands",
-                       "except-commits": "auto-approve ON, except commits — everything runs without asking, but git/svn "
-                                         "commits and pushes still ask first",
-                       "all": "⚠ auto-approve EVERYTHING — nothing asks, including commits, pushes and deletes. "
-                              "/auto again to turn it off."}[new])
+        self.add_note(
+            {
+                "off": "auto-approve OFF — hexiel asks before edits and commands",
+                "except-commits": "auto-approve ON, except commits — everything runs without asking, but git/svn "
+                "commits and pushes still ask first",
+                "all": "⚠ auto-approve EVERYTHING — nothing asks, including commits, pushes and deletes. "
+                "/auto again to turn it off.",
+            }[new]
+        )
         self._refresh_status()
 
     def cmd_memory(self, arg: str) -> None:
@@ -2886,15 +3602,21 @@ class HexielTUI(App):
         if self._thread and self._thread.is_alive():
             self.set_timer(0.2, lambda: self.start_followup(text))
             return
-        if getattr(self, "_exit", False) or self._loop is None or self._loop.is_closed():
-            return          # the window closed before the queued message could run: leave it
+        if (
+            getattr(self, "_exit", False)
+            or self._loop is None
+            or self._loop.is_closed()
+        ):
+            return  # the window closed before the queued message could run: leave it
         self._start_turn(text)
 
     def _start_turn(self, prompt: str) -> None:
         if self._thread and self._thread.is_alive():
             self._esc_armed_at = 0.0
             self.session.queue_message(prompt)
-            self.add_note("↳ sent — hexiel will read this before its next step (Ctrl+C stops the current work)")
+            self.add_note(
+                "↳ sent — hexiel will read this before its next step (Ctrl+C stops the current work)"
+            )
             return
         self._esc_armed_at = 0.0
         self._thread = TurnThread(self, prompt)
@@ -2909,7 +3631,8 @@ class HexielTUI(App):
             except Exception as exc:  # noqa: BLE001
                 self._push(("turn_end", {"error": repr(exc)}))
                 return
-            self._push(("turn_end", ))
+            self._push(("turn_end",))
+
         self.activity.start()
         threading.Thread(target=bg, daemon=True).start()
 
@@ -2927,12 +3650,16 @@ class HexielTUI(App):
             self.activity.phase("thinking")
             return
         if self._think_chars and event in ("text", "tool_call", "turn_end"):
-            chat.mount(Static(f"[{FAINT}]✻[/] [{MUTED}]thought for ~{self._think_chars // 4} tokens[/]",
-                              classes="note"))
+            chat.mount(
+                Static(
+                    f"[{FAINT}]✻[/] [{MUTED}]thought for ~{self._think_chars // 4} tokens[/]",
+                    classes="note",
+                )
+            )
             self._think_chars = 0
         if event == "request":
             tokens = payload[0] if payload else 0
-            if tokens >= 8000:       # long prompts take a while on local hardware: say so
+            if tokens >= 8000:  # long prompts take a while on local hardware: say so
                 self.activity.reading(tokens)
             return
         if event == "empty_retry":
@@ -2949,11 +3676,18 @@ class HexielTUI(App):
             if card and card.get("kind") == "weather":
                 self.finalize_stream(placeholder=False)
                 from .graphics import tui_lines
-                chat.mount(Static("\n".join(tui_lines(card)).replace("[", "\\["),
-                                  classes="note weather"))
+
+                chat.mount(
+                    Static(
+                        "\n".join(tui_lines(card)).replace("[", "\\["),
+                        classes="note weather",
+                    )
+                )
             return
         if event == "note":
-            self.finalize_stream(placeholder=False)       # text after the note starts a new block below it
+            self.finalize_stream(
+                placeholder=False
+            )  # text after the note starts a new block below it
             self.add_note(str(payload[0]).replace("[", "\\["))
             return
         if event == "subagent":
@@ -2964,21 +3698,29 @@ class HexielTUI(App):
             return
         if event == "rate_limited":
             seconds, reason = payload[0], payload[1] if len(payload) > 1 else ""
-            attempt, deadline = (payload[2], payload[3]) if len(payload) > 3 else (0, "")
+            attempt, deadline = (
+                (payload[2], payload[3]) if len(payload) > 3 else (0, "")
+            )
             which = f"attempt {attempt}: " if attempt else ""
             when = f" (at {deadline})" if deadline else ""
             self.activity.countdown(seconds)
-            self.add_note(f"⏸ rate limited — {which}hexiel retries on its own in ~{int(seconds // 60)}m"
-                          f"{int(seconds % 60):02d}s{when}. ({reason[:120].replace('[', chr(92) + '[')})")
+            self.add_note(
+                f"⏸ rate limited — {which}hexiel retries on its own in ~{int(seconds // 60)}m"
+                f"{int(seconds % 60):02d}s{when}. ({reason[:120].replace('[', chr(92) + '[')})"
+            )
             return
         if event == "model_unreachable":
             seconds, reason = payload[0], payload[1] if len(payload) > 1 else ""
-            attempt, deadline = (payload[2], payload[3]) if len(payload) > 3 else (0, "")
+            attempt, deadline = (
+                (payload[2], payload[3]) if len(payload) > 3 else (0, "")
+            )
             which = f"attempt {attempt}: " if attempt else ""
             when = f" (at {deadline})" if deadline else ""
             self.activity.countdown(seconds)
-            self.add_note(f"⚠ model server not responding — {which}retrying in {int(seconds)}s{when}. "
-                          f"({reason[:120].replace('[', chr(92) + '[')})")
+            self.add_note(
+                f"⚠ model server not responding — {which}retrying in {int(seconds)}s{when}. "
+                f"({reason[:120].replace('[', chr(92) + '[')})"
+            )
             return
         if event == "resumed":
             self.activity.phase("waiting")
@@ -2986,9 +3728,15 @@ class HexielTUI(App):
             return
         if event == "fallback":
             self._refresh_status()
-            old, new, reason = payload[0], payload[1], payload[2] if len(payload) > 2 else ""
-            self.add_note(f"↪ {old} is limited and won't reset soon — continuing on fallback model "
-                          f"[b]{new}[/b] for this session")
+            old, new, reason = (
+                payload[0],
+                payload[1],
+                payload[2] if len(payload) > 2 else "",
+            )
+            self.add_note(
+                f"↪ {old} is limited and won't reset soon — continuing on fallback model "
+                f"[b]{new}[/b] for this session"
+            )
             self._refresh_status()
             return
         if event == "text":
@@ -3005,7 +3753,7 @@ class HexielTUI(App):
             self.activity.stop()
             if elapsed > 30:
                 self.notify_user("hexiel finished", f"done after {int(elapsed)}s")
-            if self._heal:                      # the heal turn finished: review the fix
+            if self._heal:  # the heal turn finished: review the fix
                 self.call_after_refresh(self._heal_review)
         if event == "text":
             delta = payload[0]
@@ -3013,15 +3761,23 @@ class HexielTUI(App):
             if self._flush_timer is None:
                 # coalesce: paint at most ~8 times a second (fewer on long replies), never per delta —
                 # a full Markdown re-render behind every token queued up behind your keystrokes
-                self._flush_timer = self.set_timer(self._flush_after(), self._flush_stream)
+                self._flush_timer = self.set_timer(
+                    self._flush_after(), self._flush_stream
+                )
         elif event == "turn_end":
             self.finalize_stream()
-            payload_dict = payload[0] if payload and isinstance(payload[0], dict) else {}
+            payload_dict = (
+                payload[0] if payload and isinstance(payload[0], dict) else {}
+            )
             error = payload_dict.get("error")
             if error and payload_dict.get("kind") in ("loop_guard", "budget"):
-                pass          # the 🛑 note already announces it — don't double-display as a fake provider error
+                pass  # the 🛑 note already announces it — don't double-display as a fake provider error
             elif error:
-                chat.mount(Static(f"[red]provider error:[/red] {_literal(error)}", classes="note"))
+                chat.mount(
+                    Static(
+                        f"[red]provider error:[/red] {_literal(error)}", classes="note"
+                    )
+                )
         elif event == "tool_call":
             # seal this step's text so the next step's reply renders *below* the
             # tool calls — chronological order instead of one growing blob on top
@@ -3041,22 +3797,32 @@ class HexielTUI(App):
             made = self.__dict__.setdefault("_outputs", {}).pop(call.get("id", ""), [])
             if call.get("name") == "view_image" and not is_error:
                 from . import media
-                path = Path(os.path.expanduser(str(call.get("arguments", {}).get("path", ""))))
-                info = media.describe(path if path.is_absolute() else Path(self.session.cwd) / path)
+
+                path = Path(
+                    os.path.expanduser(str(call.get("arguments", {}).get("path", "")))
+                )
+                info = media.describe(
+                    path if path.is_absolute() else Path(self.session.cwd) / path
+                )
                 if info:
                     self.mount_attachment(info)
             elif made:
                 from . import media
-                for p in made[:8]:                     # what the tool made, right under its line
+
+                for p in made[:8]:  # what the tool made, right under its line
                     info = media.describe(p)
                     if info:
                         self.mount_attachment(info)
             self._refresh_status()
         elif event == "outputs":
-            self.__dict__.setdefault("_outputs", {})[payload[0].get("id", "")] = list(payload[1])
+            self.__dict__.setdefault("_outputs", {})[payload[0].get("id", "")] = list(
+                payload[1]
+            )
         elif event == "compact_start":
             self.finalize_stream()
-            chat.mount(Static("… compacting context (summarizing history) …", classes="note"))
+            chat.mount(
+                Static("… compacting context (summarizing history) …", classes="note")
+            )
         elif event == "compact_end":
             stats = payload[0] if payload else {}
             if stats.get("before"):
@@ -3064,8 +3830,13 @@ class HexielTUI(App):
                 after = stats.get("after", 0) // 1000
                 dropped = stats.get("dropped", 0)
                 kept = stats.get("kept", 0)
-                chat.mount(Static(f"✓ compacted: {before}k → {after}k tokens "
-                                  f"({dropped} messages summarized, {kept} kept)", classes="note"))
+                chat.mount(
+                    Static(
+                        f"✓ compacted: {before}k → {after}k tokens "
+                        f"({dropped} messages summarized, {kept} kept)",
+                        classes="note",
+                    )
+                )
             self._refresh_status()
         elif event == "usage":
             self._refresh_status()
@@ -3076,7 +3847,9 @@ class HexielTUI(App):
     # mounted widget and longer reply keeps the view pinned there with no scroll calls at all,
     # and while you have scrolled up to read, nothing is allowed to yank it back down.
 
-    STREAM_FLUSH_SECONDS = 0.12      # fastest repaint while streaming (see _paint_stream/_flush_after)
+    STREAM_FLUSH_SECONDS = (
+        0.12  # fastest repaint while streaming (see _paint_stream/_flush_after)
+    )
 
     def _flush_stream(self) -> None:
         self._flush_timer = None
@@ -3091,7 +3864,7 @@ class HexielTUI(App):
         only the tail once the text passes LIVE_STREAM_CHARS; the full reply renders once when
         the step finishes."""
         if not self.chat.is_attached or self.chat._closing:
-            return                         # the window is closing (or not up yet): nothing to paint into
+            return  # the window is closing (or not up yet): nothing to paint into
         display = self._display_text()
         if self._stream_wid is None:
             if not self._stream_text:
@@ -3106,17 +3879,21 @@ class HexielTUI(App):
             self._stream_wid.update(display)
         self._rendered_stream = display
 
-    LIVE_STREAM_CHARS = 16_000    # beyond this, live repaints show only the newest part
-    LIVE_STREAM_KEEP = 10_000     # ... this much of it (reparse cost stays small every flush)
-    LIVE_PAINT_SECONDS = 0.3      # and at a slower cadence: half a screen a frame is plenty
+    LIVE_STREAM_CHARS = 16_000  # beyond this, live repaints show only the newest part
+    LIVE_STREAM_KEEP = (
+        10_000  # ... this much of it (reparse cost stays small every flush)
+    )
+    LIVE_PAINT_SECONDS = 0.3  # and at a slower cadence: half a screen a frame is plenty
 
     def _display_text(self) -> str:
         """What the live Markdown shows right now: everything while short, tail + note when long."""
         text = self._stream_text
         if len(text) <= self.LIVE_STREAM_CHARS:
             return text
-        return (f"*… ~{len(text):,} characters so far — the full reply appears when this step finishes.*\n\n"
-                + text[-self.LIVE_STREAM_KEEP:])
+        return (
+            f"*… ~{len(text):,} characters so far — the full reply appears when this step finishes.*\n\n"
+            + text[-self.LIVE_STREAM_KEEP :]
+        )
 
     def _flush_after(self) -> float:
         """Deltas merge at this interval. A long live repaint re-wraps the tail, so beyond the
@@ -3141,7 +3918,7 @@ class HexielTUI(App):
             elif text != self._rendered_stream or not wid.is_mounted:
                 if wid.is_mounted:
                     wid.update(text)
-                else:   # still mounting: an immediate update would be dropped
+                else:  # still mounting: an immediate update would be dropped
                     self.call_after_refresh(wid.update, text)
             self._stream_wid = None
             self._stream_header = None
@@ -3159,9 +3936,12 @@ class HexielTUI(App):
         self.chat.mount(Static(f"[{FAINT}]·[/] {safe_markup(text)}", classes="note"))
 
     def _tick(self) -> None:
-        if self._stream_wid is not None and self._stream_text \
-                and self._stream_text != self._rendered_stream:
-            self._paint_stream()        # safety net: a delta that arrives between paints
+        if (
+            self._stream_wid is not None
+            and self._stream_text
+            and self._stream_text != self._rendered_stream
+        ):
+            self._paint_stream()  # safety net: a delta that arrives between paints
         self._timers_due()
         self._wake_if_finished()
         self._refresh_status()
@@ -3174,6 +3954,7 @@ class HexielTUI(App):
             return
         from . import tools as tools_mod
         from .session import WAKE_PROMPT
+
         notes = tools_mod.finished_for_wake()
         if notes:
             for note in notes:
@@ -3183,20 +3964,26 @@ class HexielTUI(App):
     def _timers_due(self) -> None:
         """Say so once when a timer runs out (the footer keeps showing it as over until it is stopped)."""
         from . import timers as timers_mod
+
         done = self.__dict__.setdefault("_timers_rang", set())
         for timer in timers_mod.live(self.session):
             if timer["ends"] <= time.time() and timer["id"] not in done:
                 done.add(timer["id"])
                 took = timers_mod.fmt_duration(timer["ends"] - timer["started"])
-                self.add_note(f"⏱ {timer['label']}: the {took} estimate has passed — nothing was stopped, "
-                              "hexiel keeps working until the task is done".replace("[", "\\["))
-                self.notify_user("hexiel timer", f"{timer['label']}: the {took} estimate has passed (still running)")
+                self.add_note(
+                    f"⏱ {timer['label']}: the {took} estimate has passed — nothing was stopped, "
+                    "hexiel keeps working until the task is done".replace("[", "\\[")
+                )
+                self.notify_user(
+                    "hexiel timer",
+                    f"{timer['label']}: the {took} estimate has passed (still running)",
+                )
 
     def on_text_selected(self, event) -> None:
         """Mouse released after highlighting text anywhere in the chat: copy it, no extra keystroke."""
         try:
             text = self.screen.get_selected_text()
-        except Exception:                                    # noqa: BLE001 - copying is a convenience
+        except Exception:  # noqa: BLE001 - copying is a convenience
             text = None
         if text and text.strip():
             copy_selection(self, text)
@@ -3211,25 +3998,58 @@ class HexielTUI(App):
     def notify_user(self, title: str, body: str) -> None:
         """Terminal bell + desktop notification, only when you're not looking at
         hexiel (terminals that don't report focus: always)."""
-        if not getattr(self.session.settings, "notify", True) or getattr(self, "_terminal_focused", False):
+        if not getattr(self.session.settings, "notify", True) or getattr(
+            self, "_terminal_focused", False
+        ):
             return
         self.bell()
         import shutil
         import subprocess
+
         try:
             if shutil.which("notify-send"):
-                subprocess.Popen(["notify-send", "-a", "hexiel", title, body],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen(
+                    ["notify-send", "-a", "hexiel", title, body],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             elif shutil.which("osascript"):
-                from .jobs import osascript_notify_argv     # text as arguments: no AppleScript injection
-                subprocess.Popen(osascript_notify_argv(title, body),
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                from .jobs import (
+                    osascript_notify_argv,
+                )  # text as arguments: no AppleScript injection
+
+                subprocess.Popen(
+                    osascript_notify_argv(title, body),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
         except OSError:
             pass
 
+    def _cached_status_state(self) -> tuple:
+        """The disk-derived half of the rail (todo line, spend rows, accounts in use), re-read only when the
+        files behind it changed: at 1 Hz the same todo.md was parsed and the same ledger listed every second.
+        The token is (mtime, size) of those files, so an edit anywhere — this process, another hexiel, the
+        agent's own todo tool — drops the cache. Everything session-local (context, timers, mode) stays live."""
+        session = self.session
+        cwd = session.cwd
+        token = status_invalidation_token(cwd)
+        if token == self._status_token and self._status_cache is not None:
+            return self._status_cache
+        from . import todo as todo_mod
+
+        in_use = session.accounts_in_use()
+        self._status_token = token
+        self._status_cache = (
+            todo_mod.summary_line(cwd),
+            spend_rows(session.settings, SIDEBAR_WIDTH - 4, in_use),
+            in_use,
+        )
+        return self._status_cache
+
     def _refresh_status(self) -> None:
-        self.status.refresh_text()               # cached widgets: a DOM walk here ran several
-        try:                                     # times a second while a turn was streaming
+        self.status.refresh_text()  # cached widgets: a DOM walk here ran several
+        try:  # times a second while a turn was streaming
             self.sidebar.refresh_text()
         except Exception:
             pass
@@ -3238,17 +4058,23 @@ class HexielTUI(App):
 
     def cmd_models(self, arg: str) -> None:
         from .config import list_ollama_models
+
         live = list_ollama_models()
         lines = []
         if live:
-            lines.append("Ollama inventory: " + ", ".join(live[:24]) +
-                         (" …" if len(live) > 24 else ""))
+            lines.append(
+                "Ollama inventory: "
+                + ", ".join(live[:24])
+                + (" …" if len(live) > 24 else "")
+            )
         else:
             lines.append("Ollama not reachable at localhost:11434 (is it running?)")
         self.add_note("\n".join(lines))
         if live:
-            self.add_note("switch with /model <name> — any Ollama name works even without "
-                          "a config profile; it is created on the fly")
+            self.add_note(
+                "switch with /model <name> — any Ollama name works even without "
+                "a config profile; it is created on the fly"
+            )
 
     def cmd_doctor(self, arg: str) -> None:
         """The health report (hexiel --doctor), run in the background so a slow model server never freezes the UI."""
@@ -3256,11 +4082,17 @@ class HexielTUI(App):
 
         def work() -> None:
             from . import doctor
+
             try:
-                text = doctor.render(doctor.checks(self.session.cwd), colour=False, title=False).strip()
+                text = doctor.render(
+                    doctor.checks(self.session.cwd), colour=False, title=False
+                ).strip()
             except Exception as exc:  # noqa: BLE001 - the report must not crash the UI
                 text = f"doctor failed: {exc}"
-            self.call_from_thread(self.add_note, "🩺 doctor\n" + text.replace("[", "\\["))
+            self.call_from_thread(
+                self.add_note, "🩺 doctor\n" + text.replace("[", "\\[")
+            )
+
         threading.Thread(target=work, daemon=True, name="hexiel-doctor").start()
 
     def cmd_import(self, arg: str) -> None:
@@ -3269,18 +4101,25 @@ class HexielTUI(App):
 
         def work() -> None:
             from . import setup as setup_mod
+
             try:
                 text = setup_mod.import_report(self.session.cwd)
             except Exception as exc:  # noqa: BLE001
                 text = f"import failed: {exc}"
-            self.call_from_thread(self.add_note, "📥 import\n" + text.replace("[", "\\["))
+            self.call_from_thread(
+                self.add_note, "📥 import\n" + text.replace("[", "\\[")
+            )
+
         threading.Thread(target=work, daemon=True, name="hexiel-import").start()
 
     def cmd_knowledge(self, arg: str) -> None:
         """Reference-docs library: status, or `sync` in the background."""
         from . import knowledge
+
         if arg.strip() != "sync":
-            self.add_note(knowledge.status() + "\n(add docs to the folder, then /knowledge sync)")
+            self.add_note(
+                knowledge.status() + "\n(add docs to the folder, then /knowledge sync)"
+            )
             return
         self.add_note(f"syncing {knowledge.knowledge_dir()} …")
 
@@ -3288,37 +4127,62 @@ class HexielTUI(App):
             lines: list[str] = []
             try:
                 stats = knowledge.sync(say=lines.append)
-                if knowledge.has_content() and "knowledge" not in self.session.loaded_toolsets:
+                if (
+                    knowledge.has_content()
+                    and "knowledge" not in self.session.loaded_toolsets
+                ):
                     from . import toolsets
+
                     toolsets.load(self.session, "knowledge")
-                lines.append(f"{stats['added']} added, {stats['changed']} changed, {stats['removed']} removed, "
-                             f"{stats['embedded']} embedded")
+                lines.append(
+                    f"{stats['added']} added, {stats['changed']} changed, {stats['removed']} removed, "
+                    f"{stats['embedded']} embedded"
+                )
                 lines.append(knowledge.status())
             except Exception as exc:  # noqa: BLE001 - report, don't crash the UI
                 lines.append(f"sync failed: {exc}")
             self._post(self.add_note, "\n".join(lines[-8:]))
+
         threading.Thread(target=work, daemon=True).start()
 
     def cmd_ship(self, arg: str) -> None:
         """Propose all uncommitted work as a GitLab merge request."""
         from .gitlab import detect_project, propose_change
+
         title = arg.strip() or "hexiel: proposed changes"
-        body = ("Proposed by a hexiel session.\n\n"
-                "🤖 Generated with [hexiel](https://gitlab.com/jkagidesigns1/public/applications/hexiel)")
+        body = (
+            "Proposed by a hexiel session.\n\n"
+            "🤖 Generated with [hexiel](https://gitlab.com/jkagidesigns1/public/applications/hexiel)"
+        )
 
         def work() -> None:
             try:
                 project = detect_project(self.session.cwd)
                 if project is None:
-                    self._push(("turn_end", {"error": "no gitlab 'origin' remote in this project"}))
+                    self._push(
+                        (
+                            "turn_end",
+                            {"error": "no gitlab 'origin' remote in this project"},
+                        )
+                    )
                     return
-                result = propose_change(self.session.cwd, title, body,
-                                        on_step=lambda kind, desc: self.ask_approval(
-                                            f"gitlab:{kind}", {"step": desc},
-                                            project=project))
+                result = propose_change(
+                    self.session.cwd,
+                    title,
+                    body,
+                    on_step=lambda kind, desc: self.ask_approval(
+                        f"gitlab:{kind}", {"step": desc}, project=project
+                    ),
+                )
                 url = result.get("mr_url") or "https://gitlab.com/-/merge_requests/new"
-                self._push(("ship_done", f"MR opened: {url}" if result.get("mr_iid")
-                           else f"branch {result.get('branch')} pushed — open the MR in GitLab"))
+                self._push(
+                    (
+                        "ship_done",
+                        f"MR opened: {url}"
+                        if result.get("mr_iid")
+                        else f"branch {result.get('branch')} pushed — open the MR in GitLab",
+                    )
+                )
             except Exception as exc:  # noqa: BLE001
                 self._push(("turn_end", {"error": f"ship failed: {exc}"}))
 
@@ -3331,6 +4195,7 @@ class HexielTUI(App):
         """/heal [what went wrong] — fix hexiel itself in an isolated copy of its
         source, then review the diff and send the fix upstream or keep it."""
         from . import heal as heal_mod
+
         if self._thread and self._thread.is_alive():
             self.add_note("finish or Ctrl+C the current turn first, then /heal")
             return
@@ -3346,42 +4211,62 @@ class HexielTUI(App):
             self.add_note("already healing — finish the current fix first")
             return
         incidents = heal_mod.unhealed(self.session.cwd)
-        self.add_note(f"🔧 self-heal: {len(incidents)} recorded incident(s)"
-                      + (f" + your report" if arg.strip() else "")
-                      + " — preparing an isolated copy of hexiel's source…")
+        self.add_note(
+            f"🔧 self-heal: {len(incidents)} recorded incident(s)"
+            + (f" + your report" if arg.strip() else "")
+            + " — preparing an isolated copy of hexiel's source…"
+        )
         original = self.session
 
         def work() -> None:
             from . import contribute
+
             try:
                 ws = contribute.prepare()
             except Exception as exc:  # noqa: BLE001 - surface, don't crash
-                self._post(self.add_note, f"[red]could not prepare the heal workspace:[/] {exc}")
+                self._post(
+                    self.add_note,
+                    f"[red]could not prepare the heal workspace:[/] {exc}",
+                )
                 return
             self._post(self._enter_heal, original, ws, incidents, arg.strip())
+
         threading.Thread(target=work, daemon=True).start()
 
     def _enter_heal(self, original, ws, incidents, description: str) -> None:
         import sys as _sys
         from .heal import heal_prompt
         from .main import build_session
+
         try:
             healer = build_session(str(ws.path), original.model_config.name)
         except Exception:  # noqa: BLE001 - on-the-fly profile: fall back to defaults
             healer = build_session(str(ws.path), None)
-        healer.agent_mode = "solo"             # the heal review reads its workspace diff: no worktree branches
+        healer.agent_mode = (
+            "solo"  # the heal review reads its workspace diff: no worktree branches
+        )
         healer.model_config = original.model_config
         healer.auto_approve = original.auto_approve
         healer.guard_commits = original.guard_commits
-        self._heal = {"original": original, "ws": ws, "incidents": incidents, "description": description}
+        self._heal = {
+            "original": original,
+            "ws": ws,
+            "incidents": incidents,
+            "description": description,
+        }
         self.session = healer
         self.query_one(Banner).retarget(str(ws.path), "[b yellow]· HEAL MODE[/]")
-        self.add_note(f"🔧 heal mode — working on hexiel's own source in {ws.path}. "
-                      "Your project and your installed hexiel stay untouched until you review the fix.")
-        self._start_turn(heal_prompt(incidents, str(ws.path), description, _sys.executable))
+        self.add_note(
+            f"🔧 heal mode — working on hexiel's own source in {ws.path}. "
+            "Your project and your installed hexiel stay untouched until you review the fix."
+        )
+        self._start_turn(
+            heal_prompt(incidents, str(ws.path), description, _sys.executable)
+        )
 
     def _heal_review(self) -> None:
         from . import contribute
+
         heal = self._heal
         if not heal:
             return
@@ -3393,36 +4278,47 @@ class HexielTUI(App):
                 self._post(self.add_note, f"[red]could not read the fix:[/] {exc}")
                 return
             self._post(self._show_review, found)
+
         threading.Thread(target=work, daemon=True).start()
 
     def _show_review(self, found) -> None:
         heal = self._heal
         if not found:
-            self.add_note("self-heal made no changes — nothing to review; leaving heal mode")
+            self.add_note(
+                "self-heal made no changes — nothing to review; leaving heal mode"
+            )
             from . import contribute
+
             contribute.discard(heal["ws"])
             self._exit_heal()
             return
         total_add = sum(c.added for c in found)
         total_del = sum(c.removed for c in found)
-        summary = (f"{len(found)} file(s) changed, +{total_add} −{total_del}.  Send → a merge request to the "
-                   "official hexiel repo so every user gets the fix (you keep it too).  Keep → applies "
-                   "to your hexiel only.")
+        summary = (
+            f"{len(found)} file(s) changed, +{total_add} −{total_del}.  Send → a merge request to the "
+            "official hexiel repo so every user gets the fix (you keep it too).  Keep → applies "
+            "to your hexiel only."
+        )
         self.push_screen(ReviewScreen(found, summary), callback=self._heal_decide)
 
     def _heal_title(self) -> str:
         heal = self._heal
-        what = heal["description"] or next((str(i.get("detail", "")) for i in heal["incidents"]), "")
+        what = heal["description"] or next(
+            (str(i.get("detail", "")) for i in heal["incidents"]), ""
+        )
         what = " ".join(what.split())[:70] or "fix recorded incidents"
         return f"self-heal: {what}"
 
     def _heal_decide(self, result) -> None:
         from . import contribute, heal as heal_mod
+
         heal = self._heal
         choice, chosen = result if result else ("later", [])
         if choice == "later":
             self._heal_pending = heal
-            self.add_note(f"fix kept for later in {heal['ws'].path} — /heal review to decide")
+            self.add_note(
+                f"fix kept for later in {heal['ws'].path} — /heal review to decide"
+            )
             self._exit_heal()
             return
         if choice == "discard":
@@ -3436,14 +4332,21 @@ class HexielTUI(App):
             msg = f"applied {len(applied)} file(s) to your hexiel"
             if choice == "send":
                 try:
-                    body = contribute.mr_body(heal["description"], heal["incidents"], chosen)
+                    body = contribute.mr_body(
+                        heal["description"], heal["incidents"], chosen
+                    )
                     sent = contribute.send(heal["ws"], chosen, self._heal_title(), body)
-                    msg += (f"; sent to hexiel for review: {sent['mr_url']}  — thank you, "
-                            "everyone benefits once it's merged")
+                    msg += (
+                        f"; sent to hexiel for review: {sent['mr_url']}  — thank you, "
+                        "everyone benefits once it's merged"
+                    )
                 except Exception as exc:  # noqa: BLE001 - keep the fix, report the send failure
                     self._post(self.add_note, f"[red]sending failed:[/] {exc}")
                     self._heal_pending = heal
-                    self._post(self.add_note, "the fix is applied locally; /heal review to retry sending")
+                    self._post(
+                        self.add_note,
+                        "the fix is applied locally; /heal review to retry sending",
+                    )
                     self._post(self._exit_heal)
                     self._post(self._offer_restart, "", "self-heal fix applied")
                     return
@@ -3452,9 +4355,11 @@ class HexielTUI(App):
             self._post(self.add_note, msg)
             self._post(self._exit_heal)
             self._post(self._offer_restart, "", "self-heal fix applied")
+
         self.activity.start()
-        threading.Thread(target=lambda: (work(), self._post(self.activity.stop)),
-                         daemon=True).start()
+        threading.Thread(
+            target=lambda: (work(), self._post(self.activity.stop)), daemon=True
+        ).start()
 
     def _exit_heal(self) -> None:
         heal = self._heal
@@ -3466,20 +4371,26 @@ class HexielTUI(App):
 
     def cmd_setup_gitlab(self, arg: str) -> None:
         from .gitlab import save_token
+
         if arg:
             save_token(arg)
-            self.add_note("GitLab token saved to ~/.config/hexiel/auth.toml (chmod 600)")
+            self.add_note(
+                "GitLab token saved to ~/.config/hexiel/auth.toml (chmod 600)"
+            )
             return
-        self.add_note("Create a Personal Access Token with 'api' scope: "
-                      "https://gitlab.com/-/user_settings/personal_access_tokens "
-                      "then run:  /setup-gitlab <your-token>  "
-                      "(or set HEXIEL_GITLAB_TOKEN env)")
+        self.add_note(
+            "Create a Personal Access Token with 'api' scope: "
+            "https://gitlab.com/-/user_settings/personal_access_tokens "
+            "then run:  /setup-gitlab <your-token>  "
+            "(or set HEXIEL_GITLAB_TOKEN env)"
+        )
 
     def ask_approval(self, tool_name: str, args, project=None) -> str:
         holder = {"event": threading.Event(), "result": "no"}
         # A git commit/push gets a real preview: the changed files, the stat, and the diff on demand.
         # Read before the modal is posted so the subprocess never runs on the UI thread.
         from . import commitview
+
         try:
             info = commitview.summary(tool_name, args, self.session.cwd)
             diff = commitview.diff_panel(info) if info else ""
@@ -3490,7 +4401,12 @@ class HexielTUI(App):
             self.activity.phase("approval")
             self.notify_user("hexiel needs your approval", f"allow {tool_name}?")
             from .permissions import always_rule
-            if tool_name in ApproveScreen.TITLES and isinstance(args, dict) and "text" in args:
+
+            if (
+                tool_name in ApproveScreen.TITLES
+                and isinstance(args, dict)
+                and "text" in args
+            ):
                 preview = str(args["text"])[:1800]
                 rule = "for this session"
             else:
@@ -3498,8 +4414,10 @@ class HexielTUI(App):
                 rule = always_rule(tool_name, args or {})
             if info:
                 preview = commitview.headline(info, max_files=12) + "\n\n" + preview
-            self.push_screen(ApproveScreen(tool_name, preview, rule, diff=diff),
-                             callback=lambda verdict: _collect(verdict))
+            self.push_screen(
+                ApproveScreen(tool_name, preview, rule, diff=diff),
+                callback=lambda verdict: _collect(verdict),
+            )
 
         def _collect(verdict) -> None:
             self.activity.phase("waiting")
@@ -3524,7 +4442,9 @@ class HexielTUI(App):
             pass
 
         notify = getattr(self.session, "remote_notify", None)
-        if callable(notify):          # driven from the phone: the password is typed here, so say so there
+        if callable(
+            notify
+        ):  # driven from the phone: the password is typed here, so say so there
             try:
                 notify("approval", f"password needed at the computer — {prompt}"[:200])
             except Exception:  # noqa: BLE001 - the push is a courtesy
@@ -3541,14 +4461,23 @@ class HexielTUI(App):
             holder["event"].set()
 
         from .askpass import PROMPT_TIMEOUT
-        gone = self.session.__dict__.get("_askpass_gone")     # the command finished or was parked
+
+        gone = self.session.__dict__.get(
+            "_askpass_gone"
+        )  # the command finished or was parked
         deadline = time.time() + PROMPT_TIMEOUT
         self._post(show)
         while not holder["event"].wait(0.5):
-            if self.session._stop.is_set() or (gone is not None and gone.is_set()) or time.time() > deadline:
+            if (
+                self.session._stop.is_set()
+                or (gone is not None and gone.is_set())
+                or time.time() > deadline
+            ):
+
                 def close() -> None:
                     if isinstance(self.screen, SecretScreen):
                         self.screen.dismiss(None)
+
                 self._post(close)
                 return None
         return holder["result"]
@@ -3596,6 +4525,7 @@ def safe_markup(text: str) -> str:
     shell snippet full of [brackets]) show it literally instead of letting the renderer crash the whole UI."""
     try:
         from textual.content import Content
+
         Content.from_markup(text)
         return text
     except Exception:  # noqa: BLE001 - any parse failure means "treat it as plain text"
@@ -3606,7 +4536,16 @@ def call_short(call: dict) -> str:
     """One-line human preview of a tool call: name + first argument."""
     name = call["name"]
     args = call.get("arguments", {})
-    for key in ("command", "path", "pattern", "url", "query", "name", "action", "runner"):
+    for key in (
+        "command",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "name",
+        "action",
+        "runner",
+    ):
         if key in args:
             value = str(args[key]).replace("\n", " ⏎ ")[:80]
             return f"{name}({value})"

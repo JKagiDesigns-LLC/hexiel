@@ -68,6 +68,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--setup", action="store_true", help="first-run guided wizard")
     ap.add_argument("--get-vision", action="store_true",
                     help="download the local vision model (Florence-2, ~265 MB) so image cards say what a picture shows")
+    ap.add_argument("--get-faces", action="store_true",
+                    help="download the face detector (~230 KB) so image cards count the people in a picture")
     ap.add_argument("--trust-project", action="store_true",
                     help="trust this project's plugins/ folder (its Python files then load at startup) and exit")
     ap.add_argument("-V", "--version", action="version", version=f"hexiel {__version__}")
@@ -475,6 +477,19 @@ def _main() -> None:
                 print(f"downloading {name} …", flush=True)
         looker.download(progress)
         print(f"local vision model ready in {looker.model_dir()}")
+        return
+    if args.get_faces:
+        from . import faces
+        why = faces.runtime_missing()
+        if why:
+            print(why)
+            raise SystemExit(1)
+        if faces.installed():
+            print(f"face detector already downloaded: {faces.model_path()}")
+            return
+        print("downloading the face detector (~230 KB) …", flush=True)
+        faces.download()
+        print(f"face detector ready in {faces.model_path()}")
         return
     if args.audit is not None:
         from . import audit

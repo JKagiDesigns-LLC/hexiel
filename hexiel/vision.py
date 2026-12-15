@@ -255,6 +255,35 @@ def local_description(data: bytes) -> list[str]:
         return []
 
 
+def _faces_ready() -> bool:
+    """Whether a face count could have been produced at all (the extra and the weights are both here)."""
+    try:
+        from . import faces
+
+        return faces.available()
+    except Exception:  # noqa: BLE001 - a broken optional dependency is simply "not ready"
+        return False
+
+
+def _faces_line(data: bytes) -> str:
+    """How many people are in the picture, when the face detector is installed and downloaded (hexiel[faces]).
+
+    The local captioning model cannot answer this — its object pass reports things, not faces — so this is the one
+    part of "what is in this image?" that needed its own detector. '' when it is not available."""
+    try:
+        import io
+
+        from PIL import Image
+
+        from . import faces
+
+        if not faces.available():
+            return ""
+        return faces.describe(Image.open(io.BytesIO(data)).convert("RGB"), auto_download=False)
+    except Exception:  # noqa: BLE001 - the card must never fail because the optional detector did
+        return ""
+
+
 def _ocr_layout(data: bytes, timeout: float = 30.0) -> list[str]:
     """Text lines with their position (tesseract TSV): 'top-left: Save changes'. Falls back to rapidocr, then []."""
     import shutil
@@ -484,6 +513,12 @@ def image_card(data: bytes) -> str:
     codes = _barcodes(data)
     if codes:
         lines.append("codes: " + "; ".join(codes))
+    people = _faces_line(data)
+    if people:
+        lines.append(people)
+    elif not _faces_ready():
+        # only when a count was actually impossible: a picture nobody is in adds no line and needs no warning
+        missing.append("the face detector (hexiel --get-faces, for people/face counts)")
     # Say what kind of picture this is BEFORE the measurements: "what is in this image?" is answered by the
     # scene, and the numbers below are evidence for it rather than a substitute.
     scene = _classify(_scene_stats(data), text, codes)

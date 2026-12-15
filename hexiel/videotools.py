@@ -489,8 +489,21 @@ def generate(args: dict, cwd: str, progress=None) -> tuple[str, list]:
     return videogen.generate(args, cwd, progress)
 
 
+def look(args: dict, cwd: str) -> tuple[str, list]:
+    """See a video or audio file without a vision model: shot list, transcript, sound profile.
+    `look` is itself the op here, so the sub-op lives in `action` (and `do` is accepted too)."""
+    from . import videolook
+    sub = dict(args)
+    sub["op"] = str(args.get("action") or args.get("do") or "describe")
+    text, outputs, is_error = videolook.run(sub, cwd)
+    if is_error:
+        raise VideoError(text.removeprefix("error: "))
+    return text, outputs
+
+
 OPS = {"info": info, "trim": trim, "join": join, "convert": convert, "compress": compress, "edit": edit,
-       "audio": audio, "gif": gif, "slideshow": slideshow, "frames": frames, "create": create, "generate": generate}
+       "audio": audio, "gif": gif, "slideshow": slideshow, "frames": frames, "create": create, "generate": generate,
+       "look": look}
 _PROGRESS_OPS = {"create", "generate"}
 
 
@@ -516,7 +529,10 @@ DESCRIPTION = (
     "compress (max_mb aims for a file size, or width) | edit (steps: resize, crop, rotate, flip, speed factor, fade, "
     "mute, volume, grayscale, text, subtitles file) | audio (mode=extract|normalize|replace track) | "
     "gif (path, start, end, width, fps) | slideshow (images → video, seconds each, optional track) | "
-    "frames (mode=poster|every|sheet, at, every) | create (scenes → finished video: pictures, clips, titles, captions, "
+    "frames (mode=poster|every|sheet, at, every) | look (SEE the clip without a vision model: op=describe "
+    "→ words — shot list, each frame's kind and text, contact sheets, sound; op=transcript → speech as text "
+    "and an .srt; op=sound → the sound profile, trim=true cuts the silence; op=audio → info/trim/join/"
+    "normalize/denoise/convert) | create (scenes → finished video: pictures, clips, titles, captions, "
     "voice-over, music; no scenes → how) | generate (paid AI clip from prompt, asks first; no prompt → models). "
     "Times are seconds, 1:30 or 00:01:30.5.")
 
@@ -536,6 +552,11 @@ def tool_def():
         "steps": {"type": "array", "items": step},
         "mode": {"type": "string"}, "track": {"type": "string"}, "seconds": {"type": "number"},
         "at": {"type": ["string", "number"]}, "every": {"type": "number"},
+        "action": {"type": "string",
+                   "description": "look: describe | transcript | sound | audio (audio adds trim/join/"
+                                  "normalize/denoise/convert — see the tool's own help)"},
+        "transcribe": {"type": "boolean"}, "trim": {"type": "boolean"},
+        "strength": {"type": "number"},
         "scenes": {"type": "array", "items": {"type": "object"}}, "preset": {"type": "string"},
         "music": {"type": "string"}, "voice": {"type": "string"},
         "prompt": {"type": "string"}, "image": {"type": "string"}, "aspect": {"type": "string"},
@@ -546,6 +567,8 @@ def tool_def():
         return ToolResult(text=text, is_error=is_error, outputs=outputs)
 
     def costly(args, ctx):
+        if str(args.get("op") or "").lower() == "look":
+            return ""   # local facts only: no model, no key, no cost
         from . import videogen
         return videogen.costly(args, getattr(ctx, "cwd", None) or ".")
 

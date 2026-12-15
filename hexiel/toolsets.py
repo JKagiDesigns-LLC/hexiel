@@ -9,47 +9,95 @@ from pathlib import Path
 
 GROUPS = {
     "data": "spreadsheets & data: CSV/Excel/Parquet analysis with SQL, local SQLite databases, "
-            "Excel read/write, charts, Jupyter notebook (.ipynb) cell editing",
+    "Postgres/MySQL by DSN (the `sql` tool), Excel read/write, charts, "
+    "Jupyter notebook (.ipynb) cell editing plus running and converting one, "
+    "JSON/YAML/TOML/XML/CSV convert + validate + diff",
     "schedule": "scheduled/recurring jobs (cron-like, runs even when hexiel is closed)",
     "docs": "question-answering over PDFs / Word / Markdown documents with page citations",
     "knowledge": "the user's synced reference documentation library (versioned docs for the "
-                 "technologies they use): knowledge_search",
+    "technologies they use): knowledge_search",
+    "web": "calling HTTP APIs (JSON bodies, auth from the secrets store), OpenAPI spec exploration, "
+    "HTML tables to CSV, RSS/Atom feeds",
     "research": "deep web research: many searches + pages read in parallel, cited evidence pack",
     "desktop": "this machine's screen: screenshot capture, system clipboard read/write, "
-               "OCR text extraction from images",
+    "OCR text extraction from images",
+    "office": "Word / PowerPoint / Excel / PDF documents: read, create, fill templates, replace text, "
+    "compare, mail merge, tables to CSV, PDF and slide images, pandoc conversions",
+    "files": "bulk file work: rename with preview and undo, organise by type or EXIF date, "
+    "duplicates, large/old files, folder sizes, checksums, zip/tar/7z",
     "media": "images and video: AI design of any picture (logo, icon, illustration, photo, banner: best of 4), "
-             "image edit/resize/convert, charts, cards, AI video, trim/join/caption, videos with voice-over",
+    "image edit/resize/convert, charts, cards, AI video, trim/join/caption, videos with voice-over, "
+    "understanding a video with no vision model (shot list, transcript, sound)",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
-DATA_EXTS = {".csv", ".tsv", ".xlsx", ".xlsm", ".xls", ".parquet", ".db", ".sqlite", ".sqlite3",
-             ".ipynb"}
-SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".hexiel"}
+DATA_EXTS = {
+    ".csv",
+    ".tsv",
+    ".xlsx",
+    ".xlsm",
+    ".xls",
+    ".parquet",
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".ipynb",
+}
+SKIP = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    ".hexiel",
+}
 
 
 def _group_tools(group: str) -> list:
     if group == "data":
         from .datatools import data_tools
+
         return data_tools()
     if group == "schedule":
         return [_schedule_tool()]
     if group == "docs":
         from .docqa import doc_tools
+
         return doc_tools()
     if group == "knowledge":
         from .knowledge import knowledge_tools
+
         return knowledge_tools()
     if group == "research":
         from .research import research_tools
+
         return research_tools()
+    if group == "web":
+        from .httptool import http_tool
+
+        return [http_tool()]
     if group == "desktop":
         from .desktop import desktop_tools
+
         return desktop_tools()
+    if group == "office":
+        from .office import tool_def as ofdoc_tool
+
+        return [ofdoc_tool()]
+    if group == "files":
+        from .files import tool_def as files_tool
+
+        return [files_tool()]
     if group == "media":
         from .imagetools import tool_def as image_tool
+        from .videolook import tool_def as look_tool
         from .videotools import tool_def as video_tool
-        return [image_tool(), video_tool()]
+
+        return [image_tool(), video_tool(), look_tool()]
     if group == "containers":
         from .tools import container_tool
+
         return [container_tool()]
     return []
 
@@ -62,34 +110,67 @@ def _schedule_tool():
         action = args.get("action", "list")
         if action == "list":
             items = jobs.load()
-            return text_result("\n".join(jobs.describe(j) for j in items) or "no scheduled jobs")
+            return text_result(
+                "\n".join(jobs.describe(j) for j in items) or "no scheduled jobs"
+            )
         if action == "remove":
-            return text_result("removed" if jobs.remove(str(args.get("id", ""))) else "no such job", False)
+            return text_result(
+                "removed" if jobs.remove(str(args.get("id", ""))) else "no such job",
+                False,
+            )
         try:
-            job = jobs.add(args.get("name", ""), args.get("schedule", ""), args.get("prompt", ""),
-                           ctx.cwd, args.get("model", ""), args.get("access", "readonly"))
+            job = jobs.add(
+                args.get("name", ""),
+                args.get("schedule", ""),
+                args.get("prompt", ""),
+                ctx.cwd,
+                args.get("model", ""),
+                args.get("access", "readonly"),
+            )
         except ValueError as exc:
             return text_result(f"error: {exc}", True)
         note = "" if jobs.installed() else f"\nscheduler: {jobs.install()}"
-        return text_result(f"scheduled job {job['id']} '{job['name']}' [{job['schedule']}] in {ctx.cwd} "
-                           f"({job['access']} access); results go to the hexiel inbox (/inbox){note}")
+        return text_result(
+            f"scheduled job {job['id']} '{job['name']}' [{job['schedule']}] in {ctx.cwd} "
+            f"({job['access']} access); results go to the hexiel inbox (/inbox){note}"
+        )
+
     return ToolDef(
-        "schedule", "Create, list or remove recurring jobs that run hexiel headless on a schedule, "
+        "schedule",
+        "Create, list or remove recurring jobs that run hexiel headless on a schedule, "
         "even when hexiel is closed (results arrive in the inbox with a desktop notification). "
         "schedule is a 5-field cron expression in local time (e.g. '0 8 * * 1' = Mondays 08:00, "
         "'*/30 9-17 * * 1-5' = every 30 min in work hours). prompt must be self-contained. "
         "access: readonly (default) or full (may edit files / run commands).",
-        {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["add", "list", "remove"]},
-            "name": {"type": "string"}, "schedule": {"type": "string"}, "prompt": {"type": "string"},
-            "access": {"type": "string", "enum": ["readonly", "full"]}, "model": {"type": "string"},
-            "id": {"type": "string"}}, "required": ["action"]},
-        run=run)
+        {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["add", "list", "remove"]},
+                "name": {"type": "string"},
+                "schedule": {"type": "string"},
+                "prompt": {"type": "string"},
+                "access": {"type": "string", "enum": ["readonly", "full"]},
+                "model": {"type": "string"},
+                "id": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+        run=run,
+    )
 
 
 DOC_EXTS = {".pdf", ".docx"}
-CONTAINER_FILES = {"dockerfile", "containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml",
-                   "compose.yaml", "podman-compose.yml", "podman-compose.yaml"}
+OFFICE_EXTS = {".docx", ".pptx", ".xlsx", ".doc", ".odt", ".rtf"}
+CONTAINER_FILES = {
+    "dockerfile",
+    "containerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+    "podman-compose.yml",
+    "podman-compose.yaml",
+}
 
 
 def _has_container_files(root: Path) -> bool:
@@ -99,10 +180,15 @@ def _has_container_files(root: Path) -> bool:
             if child.name in SKIP:
                 continue
             name = child.name.lower()
-            if child.is_file() and (name in CONTAINER_FILES or name.startswith("dockerfile.")
-                                    or name.endswith(".dockerfile")):
+            if child.is_file() and (
+                name in CONTAINER_FILES
+                or name.startswith("dockerfile.")
+                or name.endswith(".dockerfile")
+            ):
                 return True
-            if child.is_dir() and any(p.name.lower() in CONTAINER_FILES for p in list(child.iterdir())[:200]):
+            if child.is_dir() and any(
+                p.name.lower() in CONTAINER_FILES for p in list(child.iterdir())[:200]
+            ):
                 return True
     except OSError:
         pass
@@ -112,14 +198,18 @@ def _has_container_files(root: Path) -> bool:
 def _looks_like(group: str, cwd: str) -> bool:
     if group == "knowledge":
         from .knowledge import has_content
+
         return has_content()
     if group == "desktop":
         from .desktop import _has_desktop
+
         return _has_desktop()
     if group == "containers":
         return _has_container_files(Path(cwd))
     if group == "docs":
         exts = DOC_EXTS
+    elif group == "office":
+        exts = OFFICE_EXTS
     elif group == "data":
         exts = DATA_EXTS
     else:
@@ -132,7 +222,11 @@ def _looks_like(group: str, cwd: str) -> bool:
             if child.is_file() and child.suffix.lower() in exts:
                 return True
             if child.is_dir():
-                if any(p.suffix.lower() in exts for p in list(child.iterdir())[:200] if p.is_file()):
+                if any(
+                    p.suffix.lower() in exts
+                    for p in list(child.iterdir())[:200]
+                    if p.is_file()
+                ):
                     return True
     except OSError:
         pass
@@ -141,23 +235,31 @@ def _looks_like(group: str, cwd: str) -> bool:
 
 # "make me a logo", "design an icon for…", "generate a hero image": a request to make a picture (cheap, no model)
 _MAKE = r"\b(make|create|design|draw|generate|render|paint|produce|come up with|give me|(?:need|want) an?)\b"
-_PICTURE = (r"\b(logo|icon|favicon|illustration|picture|image|photo|banner|poster|flyer|thumbnail|wallpaper|artwork|"
-            r"mock-?up|mascot|sticker|hero image|cover art|drawing)s?\b")
+_PICTURE = (
+    r"\b(logo|icon|favicon|illustration|picture|image|photo|banner|poster|flyer|thumbnail|wallpaper|artwork|"
+    r"mock-?up|mascot|sticker|hero image|cover art|drawing)s?\b"
+)
 _NOT_PICTURE = r"\b(docker|container|base|disk|vm|os|iso|registry|podman)\s+images?\b"
 
 
 def wants_media(text: str) -> bool:
     """True when a message asks for a picture to be made: the media tools load before the model answers."""
     import re
+
     low = (text or "").lower()[:2000]
     if not re.search(_PICTURE, low) or re.search(_NOT_PICTURE, low):
         return False
-    return bool(re.search(_MAKE + r"[^.?!\n]{0,60}" + _PICTURE, low) or re.match(r"\s*(an?\s+)?" + _PICTURE, low))
+    return bool(
+        re.search(_MAKE + r"[^.?!\n]{0,60}" + _PICTURE, low)
+        or re.match(r"\s*(an?\s+)?" + _PICTURE, low)
+    )
 
 
 def autoload(session, text: str) -> str:
     """Load the media group for a picture request (toolsets = "auto" only). Returns what was added, or ''."""
-    if getattr(session.settings, "toolsets", "auto") != "auto" or "media" in getattr(session, "loaded_toolsets", {"media"}):
+    if getattr(session.settings, "toolsets", "auto") != "auto" or "media" in getattr(
+        session, "loaded_toolsets", {"media"}
+    ):
         return ""
     return load(session, "media") if wants_media(text) else ""
 
@@ -173,11 +275,15 @@ def load(session, group: str) -> str:
 def install(session, settings) -> None:
     """Load the groups this session needs and add the tiny `load_tools` tool."""
     from .tools import ToolDef, text_result
+
     session.loaded_toolsets = set()
     wanted = getattr(settings, "toolsets", "auto")
     for group in GROUPS:
-        if (wanted == "all" or (isinstance(wanted, list) and group in wanted)
-                or (wanted == "auto" and _looks_like(group, session.cwd))):
+        if (
+            wanted == "all"
+            or (isinstance(wanted, list) and group in wanted)
+            or (wanted == "auto" and _looks_like(group, session.cwd))
+        ):
             load(session, group)
 
     def run(args, ctx):
@@ -185,12 +291,28 @@ def install(session, settings) -> None:
         if group not in GROUPS:
             return text_result("unknown group — available: " + ", ".join(GROUPS), True)
         from . import orchestrate
-        orchestrate.note_group_loaded(session, group)          # the lead asked for it: offer it to the lead too
+
+        orchestrate.note_group_loaded(
+            session, group
+        )  # the lead asked for it: offer it to the lead too
         if group in session.loaded_toolsets:
             return text_result(f"'{group}' tools are already loaded")
-        return text_result(f"loaded {group} tools: {load(session, group)} — use them from now on")
-    session.tools.append(ToolDef(
-        "load_tools", "Load an extra tool group when the task needs it: "
-        + "; ".join(f"{k} ({v})" for k, v in GROUPS.items()),
-        {"type": "object", "properties": {"group": {"type": "string", "enum": list(GROUPS)}}, "required": ["group"]},
-        readonly=True, always_ok=True, run=run))
+        return text_result(
+            f"loaded {group} tools: {load(session, group)} — use them from now on"
+        )
+
+    session.tools.append(
+        ToolDef(
+            "load_tools",
+            "Load an extra tool group when the task needs it: "
+            + "; ".join(f"{k} ({v})" for k, v in GROUPS.items()),
+            {
+                "type": "object",
+                "properties": {"group": {"type": "string", "enum": list(GROUPS)}},
+                "required": ["group"],
+            },
+            readonly=True,
+            always_ok=True,
+            run=run,
+        )
+    )

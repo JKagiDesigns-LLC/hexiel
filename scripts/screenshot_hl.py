@@ -28,7 +28,6 @@ os.environ["HEXIEL_HOME"] = str(SCRATCH / "home")
 os.environ["HEXIEL_NO_REPORTS"] = "1"
 os.environ["HEXIEL_CLOUD_PROBE"] = "off"
 
-from PIL import Image, ImageDraw  # noqa: E402
 
 from hexiel.config import ModelConfig, Settings  # noqa: E402
 from hexiel.session import Session  # noqa: E402
@@ -117,8 +116,6 @@ def web(project: Path) -> None:
     time.sleep(0.5)
     OUT.mkdir(parents=True, exist_ok=True)
     chromium("http://127.0.0.1:8792/", OUT / "web-hl-chat.png", (1280, 1700))
-    for p in ("banner.png", "sheet.png", "changes.png"):
-        print(p, Image.open(project / p).size)
 
 
 async def tui(project: Path) -> None:

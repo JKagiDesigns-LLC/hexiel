@@ -20,6 +20,7 @@ import aiohttp
 from aiohttp import WSMsgType, web
 
 from . import leaks
+from . import assist as assist_mod
 from . import media as media_mod
 from . import memory as memory_mod
 from . import phone as phone_mod
@@ -855,6 +856,23 @@ def make_app(session: Session, driver=None) -> web.Application:
                 if msg.type == WSMsgType.TEXT:
                     try:
                         data = json.loads(msg.data)
+                        if data.get("t") == "hello":
+                            # the phone was woken by the assistant gesture, a widget or a shortcut: it is told
+                            # what to do (listen, speak, keep it short, where to open) without asking a model
+                            await state.send_to(
+                                ws,
+                                json.dumps(
+                                    {
+                                        "t": "hello_ok",
+                                        "voice": assist_mod.voice_state(
+                                            data.get("surface", "assistant"),
+                                            bool(data.get("locked")),
+                                            data.get("speak") is not False,
+                                        ),
+                                    }
+                                ),
+                            )
+                            continue
                         if (
                             data.get("t") == "phone_hello"
                         ):  # the hexiel phone app: the AI may control it
@@ -1122,6 +1140,8 @@ def make_app(session: Session, driver=None) -> web.Application:
             return (
                 "\n\n".join(f.read_text()[:3000] for f in files) or "the inbox is empty"
             )
+        if cmd == "assistant":
+            return assist_mod.command(session, arg)
         if cmd == "doctor":
             from . import doctor
 

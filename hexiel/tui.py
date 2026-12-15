@@ -2612,6 +2612,7 @@ class HexielTUI(App):
             "jobs": self.cmd_jobs,
             "knowledge": self.cmd_knowledge,
             "doctor": self.cmd_doctor,
+            "assistant": self.cmd_assistant,
             "import": self.cmd_import,
             "inbox": self.cmd_inbox,
             "team": self.cmd_team,
@@ -4111,6 +4112,16 @@ class HexielTUI(App):
             )
 
         threading.Thread(target=work, daemon=True, name="hexiel-doctor").start()
+
+    def cmd_assistant(self, arg: str) -> None:
+        """What the phone assistant sees and what this machine is doing — read-only, no model involved."""
+        from . import assist
+
+        try:
+            text = assist.command(self.session, arg)
+        except Exception as exc:  # noqa: BLE001 - the report must not crash the UI
+            text = f"the assistant report failed: {exc}"
+        self.add_note("📱 " + text.replace("[", "\\["))
 
     def cmd_import(self, arg: str) -> None:
         """Find keys, MCP servers and agents already on this machine and set hexiel up from them (setup.py)."""

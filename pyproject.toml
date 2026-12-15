@@ -1,6 +1,6 @@
 [project]
 name = "hexiel"
-version = "1.9.11"
+version = "1.9.12"
 description = "Source-available AI coding agent for the terminal and browser — runs on local Ollama models (even on modest hardware) or any cloud LLM. A self-hostable alternative to Claude Code and opencode."
 readme = "README.md"
 license = "LicenseRef-GPL-3.0-with-Commons-Clause"
@@ -46,6 +46,10 @@ serve = ["aiohttp>=3.9"]
 code = ["tree-sitter>=0.23", "tree-sitter-language-pack>=0.7"]   # exact symbol ranges for non-Python files (symbols.py)
 view = ["textual-image>=0.8"]   # inline image thumbnails in the terminal (Kitty, Sixel, or block fallback)
 images = []   # kept so older install commands still work: these are core dependencies now
+office = ["python-docx>=1.1", "python-pptx>=0.6"]   # Word/PowerPoint: comments, cell-level edits, decks (office.py)
+pdf = ["pypdf>=4.0"]   # PDF read/page ops; the docs extra uses it too (office.py, docqa.py)
+notebook = ["nbformat>=5.9", "nbclient>=0.10", "nbconvert>=7.6"]   # run/convert .ipynb (datatools.py)
+faces = ["opencv-python-headless>=4.8", "numpy"]   # face/people counts in an image card (faces.py; weights: hexiel --get-faces)
 see = ["onnxruntime>=1.18", "tokenizers>=0.19", "numpy", "rapidocr-onnxruntime>=1.2"]   # local eyes: Florence-2 captions/objects + OCR with no system program (weights: hexiel --get-vision)
 dev = ["pytest", "bandit", "detect-secrets", "ruff"]
 

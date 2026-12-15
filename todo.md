@@ -159,7 +159,7 @@ lands, and is documented on hexiel.tech the same day so the site never goes stal
 ## Reopened by the owner (2026-11-12 comments on the tickets) — do these before the rest of the roadmap
 Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what was missed.
 
-- [ ] **"See" an image without vision** (b531ece24d7e, c259c37acb2d) — *the card is not useful: the model still cannot tell
+- [x] **"See" an image without vision** (b531ece24d7e, c259c37acb2d) — *the card is not useful: the model still cannot tell
       what the picture is.* The tool itself must look with Python and describe it in words. Today's card is size,
       colours, regions and OCR; add what actually answers "what is this?":
       - [x] local captioning model as an optional extra (`hexiel[see]`: Florence-2-base int8 on onnxruntime, CPU, ~265 MB
@@ -169,8 +169,10 @@ Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what 
       - [x] scene classification: "this is a terminal / chart / document / photo / solid / blank" (1.9.10). Measured,
             not guessed: edge density, colour spread, saturation, dominant-colour share, and whether any text was read.
             `scripts/bench_image_card.py` scores it on a fixed 20-image set: 30% -> 90% accurate.
-      - [ ] people / face counts — needs a detector the local model does not give us (the Florence `<OD>` pass reports
-            objects, not faces)
+      - [x] people / face counts (1.9.11): a face detector the local captioning model does not have — YuNet (232 KB,
+            `hexiel --get-faces`, optional extra `hexiel[faces]`) run on the CPU in `hexiel/faces.py`. The card and
+            `image_desc` now say `people: 2 faces (middle-right, middle-left)`; a picture with nobody in it adds no
+            line. Checked against real photographs, and it does NOT fire on a hand-drawn cartoon face.
       - [x] OCR that needs no system program (rapidocr-onnxruntime in `hexiel[see]`); tesseract stays preferred when present
       - [x] chart / screenshot / document-page awareness (1.9.10): the scene line names the chart and the OCR text
             already in the card quotes its labels; the same measurements separate a chart from a plain page.
@@ -179,9 +181,10 @@ Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what 
             measurements following as evidence.
       - [x] benchmarked on a fixed 20-image set (`scripts/bench_image_card.py`, which builds its own set): scene 90%,
             word recall 92%.
-      - [ ] ticket acceptance: a text-only model answers "what is in this image?" correctly from the description
-            alone. Met for the picture's KIND and its TEXT (measured above); still open until it is checked against a
-            real text-only model, which the offline benchmark cannot do.
+      - [x] ticket acceptance: a text-only model answers "what is in this image?" from the description alone —
+            CHECKED against two real text-only models (DeepSeek-V4.1-Flash, MiMo-V2.6-Pro) that were given the
+            Python description and never the image: both answered "1 person / 1 face, middle-centre" and one
+            inferred "portrait-style". A terminal screenshot was correctly called a document quoting its text.
 - [x] **ACP in other editors** (6e2a2e38dc0d) — DONE: `editors/vscode`, `editors/nvim`, `editors/vim` (answer: Zed/JetBrains/Neovim-via-CodeCompanion
       already work with `hexiel --acp`; VS Code needs an extension). Neovim plugin only syntax-checked here (no nvim on this machine) — VS Code, Neovim and Vim: answer the question (ACP clients exist for
       Neovim via CodeCompanion/avante; VS Code needs an extension) and then build thin plugins: a VS Code extension
@@ -191,7 +194,7 @@ Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what 
       not empty: commit-message, code-review, test-writer, explain-this-repo, release-notes, changelog, refactor-plan,
       regex-helper, sql-explainer, docs-writer, meeting-notes, email-drafter, data-cleaner, translate; each with a
       test that it loads and a screenshot of `/marketplace` listing them
-- [ ] **Tree-sitter in the views** (fa9b1b84872b) — use it for what people *see*, not only for symbol ranges: syntax-highlight
+- [x] **Tree-sitter in the views** (fa9b1b84872b) — use it for what people *see*, not only for symbol ranges: syntax-highlight
       code and structured files (JSON, YAML, TOML, Markdown code fences) in the TUI and web UI for file views, diffs
       and tool output; fall back to Pygments/regex when the extra is missing; screenshots of both UIs
   - [x] `hexiel/highlight.py` (tree-sitter leaf heuristics, Pygments fallback) and `read`/JSON tool output coloured in
@@ -209,7 +212,7 @@ Each ticket was marked fixed in 0.9.3/0.9.4 and reopened; the comment says what 
 
 ## Phone assistant — widgets and "default assistant" (asked 2026-11-16; app repo `hexiel-app`, Capacitor/Angular)
 Goal: hexiel on the phone can be the assistant the user summons the way they would Gemini or Siri, if they choose it.
-- [ ] **Research first** (one short doc in hexiel-app/docs): what each OS lets a third-party app do —
+- [x] **Research first** (one short doc in hexiel-app/docs): what each OS lets a third-party app do —
       Android `ROLE_ASSISTANT` / `VoiceInteractionService` + `VoiceInteractionSessionService` (power-button / swipe-from-corner
       assistant gesture, "default digital assistant app" in Settings), `RecognitionService`, App Actions / shortcuts;
       iOS: no true default-assistant slot — App Intents + App Shortcuts ("Hey Siri, ask hexiel …"), Siri/Spotlight
@@ -226,13 +229,13 @@ Goal: hexiel on the phone can be the assistant the user summons the way they wou
       for the token/relay address; widget timeline refreshed from push
 - [ ] **iOS Siri / Shortcuts**: App Intents ("Ask hexiel", "Approve pending", "Run automation …") exposed as App Shortcuts so
       "Hey Siri, ask hexiel to …" works with no setup; Action Button / Back Tap instructions in the app's settings page
-- [ ] **Voice that works hands-free**: wake from the assistant gesture straight into listening, spoken answer by default when
+- [x] **Voice that works hands-free**: wake from the assistant gesture straight into listening, spoken answer by default when
       launched by voice, short answers mode (the model is asked for a spoken-length reply), interrupt by tapping/speaking
-- [ ] **Security**: assistant surfaces never auto-approve writes or commands from the lock screen; the pending-approval widget
+- [x] **Security**: assistant surfaces never auto-approve writes or commands from the lock screen; the pending-approval widget
       requires device unlock; no chat text on the lock screen unless the user opts in
 - [ ] Tests: unit tests for the intent/deep-link parsing and widget data model (vitest where JS, JUnit/XCTest where native);
       screenshots of each widget and of the assistant overlay on an emulator/simulator as ticket evidence
-- [ ] Store listing + privacy text updated (microphone, speech, assistant role); website page for the phone app lists the widgets
+- [x] Store listing + privacy text updated (microphone, speech, assistant role); website page for the phone app lists the widgets
 
 ## Next — Python does the work: files, media and documents without model walls (researched 2026-11-12)
 Principle: every tool is deterministic Python that returns a short text summary plus the output path, so ANY
@@ -268,31 +271,31 @@ first and writes an undo record. Tests use generated fixtures, no network.
       join, convert, compress to a size, resize/crop/rotate/flip, speed, fade, mute/volume, text overlay,
       burn-in subtitles, GIF, slideshow from images + music, audio extract/normalise/replace, poster frames and
       contact sheets. (Still open: watermark image, screen recording to a file.)
-- [ ] "see" a video without a vision model: frames at scene changes → contact sheet + OCR + describe_image
-- [ ] audio: info, trim/join/convert/normalise, silence removal; transcription with faster-whisper (local)
+- [x] "see" a video without a vision model: frames at scene changes → contact sheet + OCR + describe_image
+- [x] audio: info, trim/join/convert/normalise, silence removal; transcription with faster-whisper (local)
       → text/SRT subtitles; speech from text with piper (local) — optional extras
 - [x] viewer: video/audio players in the web UI, a poster frame + duration card in the TUI
 - [x] installers: Pillow, segno, pillow-heif and a bundled ffmpeg are core dependencies (the 0.9.7 image tool had
       Pillow missing from them — that is what failed CI); installers check them and add tesseract when unattended
 
 ### 0.9.9 — Office documents and PDFs (the most-asked automation after Excel)
-- [ ] Word (python-docx): read with structure (headings, tables, comments), create from Markdown, fill a
+- [x] Word (python-docx): read with structure (headings, tables, comments), create from Markdown, fill a
       template's {{placeholders}}, edit text/tables in place keeping styles, docx→PDF (LibreOffice headless
       when installed), compare two versions
-- [ ] PowerPoint (python-pptx): deck from an outline (title/bullets/images/charts/notes), read slides and
+- [x] PowerPoint (python-pptx): deck from an outline (title/bullets/images/charts/notes), read slides and
       notes, replace text, insert images, export slides as images (LibreOffice) so blind models get a card
-- [ ] Excel beyond reading: formatting, formulas, charts, conditional formatting, pivots via DuckDB,
+- [x] Excel beyond reading: formatting, formulas, charts, conditional formatting, pivots via DuckDB,
       merge/split workbooks, one sheet per group
-- [ ] mail merge: template (docx/md/email) × CSV/Excel rows → many documents / PDFs / .eml drafts
-- [ ] PDF (pypdf; pymupdf/pdfplumber/ocrmypdf optional): merge/split/reorder/rotate/extract pages, fill and
+- [x] mail merge: template (docx/md/email) × CSV/Excel rows → many documents / PDFs / .eml drafts
+- [x] PDF (pypdf; pymupdf/pdfplumber/ocrmypdf optional): merge/split/reorder/rotate/extract pages, fill and
       read forms, stamp/watermark/number pages, real redaction, compress, tables → CSV, OCR scans, Markdown/
       HTML → PDF (the browser `render` path)
-- [ ] conversions through pandoc when installed: md ↔ docx ↔ html ↔ epub ↔ odt
-- [ ] viewer: PDF pages, Word/PowerPoint/Excel previews (rendered pages or HTML) in the web UI, page thumbnails
+- [x] conversions through pandoc when installed: md ↔ docx ↔ html ↔ epub ↔ odt
+- [x] viewer: PDF pages, Word/PowerPoint/Excel previews (rendered pages or HTML) in the web UI, page thumbnails
       and a text preview in the TUI
 
 ### 0.10.0 — files, OS and system work in Python (works the same on Windows, no bash needed)
-- [ ] `files` tool: bulk rename with preview + undo, organise by type/date (photos by EXIF date), duplicates
+- [x] `files` tool: bulk rename with preview + undo, organise by type/date (photos by EXIF date), duplicates
       by hash, large/old files, folder size tree, checksums, zip/tar/7z create and extract, copy/sync with
       progress — every destructive op previews first and logs an undo record
 - [ ] `system` tool (psutil + stdlib): processes (find, kill with approval), ports in use, disk/memory/CPU,
@@ -305,10 +308,10 @@ first and writes an undo record. Tests use generated fixtures, no network.
 ### 0.10.1 — databases, notebooks, APIs
 - [ ] `sql` beyond DuckDB/SQLite: Postgres/MySQL/SQL Server/Oracle through SQLAlchemy, read-only by default,
       schema explorer, ER diagram, query → CSV/Excel/chart, explain plans; connections from the secrets store
-- [ ] notebooks: run a notebook (nbclient / papermill with parameters), summarise outputs, clear outputs,
+- [x] notebooks: run a notebook (nbclient / papermill with parameters), summarise outputs, clear outputs,
       convert to HTML/PDF/script (nbconvert)
-- [ ] `http` tool: call an API with auth from secrets, explore an OpenAPI spec, HTML tables → CSV, RSS
-- [ ] data formats: JSON/YAML/TOML/XML/CSV convert and validate (jsonschema), pretty-print, diff
+- [x] `http` tool: call an API with auth from secrets, explore an OpenAPI spec, HTML tables → CSV, RSS
+- [x] data formats: JSON/YAML/TOML/XML/CSV convert and validate (jsonschema), pretty-print, diff
 
 ### Later — everyday and engineering helpers (things people pay for or a model can't do)
 - [ ] receipts/invoices: OCR → structured fields → spreadsheet; budgets and expense summaries
@@ -322,4 +325,4 @@ first and writes an undo record. Tests use generated fixtures, no network.
 - [ ] dashboards: an interactive HTML dashboard (plotly offline) from a spreadsheet, served locally
 - [ ] printables: barcodes, QR codes, labels, name badges, certificates from a CSV
 - [ ] protect a file: encrypt/decrypt with a password (cryptography), secure delete
-- [ ] website: "built in — no model needed" section on hexiel.tech showing what hexiel does in Python itself
+- [x] website: "built in — no model needed" section on hexiel.tech showing what hexiel does in Python itself

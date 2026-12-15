@@ -28,6 +28,8 @@ GROUPS = {
     "media": "images and video: AI design of any picture (logo, icon, illustration, photo, banner: best of 4), "
     "image edit/resize/convert, charts, cards, AI video, trim/join/caption, videos with voice-over, "
     "understanding a video with no vision model (shot list, transcript, sound)",
+    "serve": "a local web server for a folder, a built site or a generated report: start/stop/list, "
+    "LAN or this machine only, single-page-app fallback",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {
@@ -95,6 +97,10 @@ def _group_tools(group: str) -> list:
         from .videotools import tool_def as video_tool
 
         return [image_tool(), video_tool(), look_tool()]
+    if group == "serve":
+        from .serve import tool_def as serve_tool
+
+        return [serve_tool()]
     if group == "containers":
         from .tools import container_tool
 

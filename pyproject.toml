@@ -43,6 +43,7 @@ hexiel = "hexiel.main:main"
 
 [project.optional-dependencies]
 serve = ["aiohttp>=3.9"]
+system = ["psutil>=5.9"]   # process/port detail on every OS; without it Linux still reads /proc (sysinfo.py)
 code = ["tree-sitter>=0.23", "tree-sitter-language-pack>=0.7"]   # exact symbol ranges for non-Python files (symbols.py)
 view = ["textual-image>=0.8"]   # inline image thumbnails in the terminal (Kitty, Sixel, or block fallback)
 images = []   # kept so older install commands still work: these are core dependencies now

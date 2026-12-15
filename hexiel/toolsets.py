@@ -30,6 +30,8 @@ GROUPS = {
     "understanding a video with no vision model (shot list, transcript, sound)",
     "serve": "a local web server for a folder, a built site or a generated report: start/stop/list, "
     "LAN or this machine only, single-page-app fallback",
+    "system": "what this machine is doing: processes, listening ports, disk/memory/CPU, and stopping "
+    "a process (with approval)",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {
@@ -101,6 +103,10 @@ def _group_tools(group: str) -> list:
         from .serve import tool_def as serve_tool
 
         return [serve_tool()]
+    if group == "system":
+        from .sysinfo import tool_def as system_tool
+
+        return [system_tool()]
     if group == "containers":
         from .tools import container_tool
 

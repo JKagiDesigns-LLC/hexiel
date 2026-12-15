@@ -14,6 +14,7 @@ OPTIONAL = {
     "pyzbar": "barcode reading needs the zbar system library",
     "qrcode": "fallback only: segno is the core QR library",
     "aiohttp": "serve extra (the installer adds it)",
+    "psutil": "system extra: full process/port detail; sysinfo.py reads /proc without it",
     "matplotlib": "nicer charts when installed: imagetools falls back to Pillow",
     "pyttsx3": "one of several optional voice-over engines for video op=create (videomake.py)",
     "rembg": "local logo background removal when installed: imagedesign falls back to Bria or a flood fill",

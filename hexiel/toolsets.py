@@ -33,6 +33,7 @@ GROUPS = {
     "system": "what this machine is doing: processes, listening ports, disk/memory/CPU, and stopping "
     "a process (with approval)",
     "protect": "lock a file with a password (AES-256-GCM), or destroy one (overwrite then delete)",
+    "receipts": "receipts and invoices from pictures: OCR, then vendor/date/tax/total into a CSV or XLSX",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {
@@ -112,6 +113,10 @@ def _group_tools(group: str) -> list:
         from .protect import tool_def as protect_tool
 
         return [protect_tool()]
+    if group == "receipts":
+        from .receipts import tool_def as receipts_tool
+
+        return [receipts_tool()]
     if group == "containers":
         from .tools import container_tool
 

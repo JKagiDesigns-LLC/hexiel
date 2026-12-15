@@ -34,6 +34,8 @@ GROUPS = {
     "a process (with approval)",
     "protect": "lock a file with a password (AES-256-GCM), or destroy one (overwrite then delete)",
     "receipts": "receipts and invoices from pictures: OCR, then vendor/date/tax/total into a CSV or XLSX",
+    "printables": "a CSV into print-ready pages: Code 128 barcodes, QR codes, labels, name badges, "
+    "certificates (A4 at 300dpi)",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {
@@ -117,6 +119,10 @@ def _group_tools(group: str) -> list:
         from .receipts import tool_def as receipts_tool
 
         return [receipts_tool()]
+    if group == "printables":
+        from .printables import tool_def as printables_tool
+
+        return [printables_tool()]
     if group == "containers":
         from .tools import container_tool
 

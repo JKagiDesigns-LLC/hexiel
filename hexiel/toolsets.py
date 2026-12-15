@@ -32,6 +32,7 @@ GROUPS = {
     "LAN or this machine only, single-page-app fallback",
     "system": "what this machine is doing: processes, listening ports, disk/memory/CPU, and stopping "
     "a process (with approval)",
+    "protect": "lock a file with a password (AES-256-GCM), or destroy one (overwrite then delete)",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {
@@ -107,6 +108,10 @@ def _group_tools(group: str) -> list:
         from .sysinfo import tool_def as system_tool
 
         return [system_tool()]
+    if group == "protect":
+        from .protect import tool_def as protect_tool
+
+        return [protect_tool()]
     if group == "containers":
         from .tools import container_tool
 

@@ -5,6 +5,7 @@ Claude-Code's ~/.claude/skills, which is read too so existing skills keep
 working without being copied.
 """
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,10 +26,15 @@ _FOLDERS_SKIPPED = {".git", "node_modules", "__pycache__", "vendor", ".venv", ".
 
 def skills_root_dirs(cwd: str) -> list[Path]:
     """Lowest priority first (later entries override earlier ones)."""
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     return [
         Path.home() / ".claude" / "skills",   # existing Claude skills, for compat
+        Path.home() / ".agents" / "skills",   # OpenAI Codex / ChatGPT agent skills
+        codex_home / "skills",
         home_data_dir() / "skills",           # ~/.local/share/hexiel/skills
         Path(cwd) / "skills",                 # repo-bundled skills when working in hexiel itself
+        Path(cwd) / ".agents" / "skills",
+        Path(cwd) / ".codex" / "skills",
         Path(cwd) / ".claude" / "skills",
         Path(cwd) / ".hexiel" / "skills",
     ]

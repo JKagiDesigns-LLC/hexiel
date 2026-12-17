@@ -299,15 +299,29 @@ Pasted images are saved under `.hexiel/pastes/` in the project (add it to `.giti
 
 ### Agent instruction files, made small
 
-On first start in a project, hexiel offers (once) to find `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, Copilot/Gemini/Windsurf
-files and Claude Code's project memories, and split them **verbatim** into small topic files under `.hexiel/instructions/`.
+On first start in a project, hexiel offers (once) to find `CLAUDE.md`, `AGENTS.md`, `AGENTS.override.md` (OpenAI
+Codex/ChatGPT), Codex's `project_doc_fallback_filenames`, `.cursorrules`, Copilot/Gemini/Windsurf files, and Claude/Codex
+local memories, and split the instruction files **verbatim** into small topic files under `.hexiel/instructions/`
+(by heading/subject, with oversized sections broken down further so no topic file is huge).
 The system prompt then carries only a short `INDEX.md`; topics that match your request are attached for that turn, sized to
-the model's context window. You choose whether to keep it all out of git/svn (`ignore`) or commit it (`commit`: `AGENTS.md`
-becomes the index and other agents' files become pointers; originals are backed up in `.hexiel/imported/`).
-Claude memories are copied both ways, with a note in each tool about the other.
+the model's context window. The index — and the primary `AGENTS.md` in commit mode — also lists the topics in your
+knowledge library (downloaded reference docs such as Java 21) with their folder path, so the model knows what docs it can
+look up with `knowledge_search`. You choose whether to keep it all out of git/svn (`ignore`) or commit it (`commit`:
+`AGENTS.md` becomes the index and other agents' files become pointers; originals are backed up in `.hexiel/imported/`).
+
+When the project is reopened, changed or newly created agent files (a `CLAUDE.md` another agent updated, a new
+`.cursorrules`, rules appended to a generated pointer, or hand edits to a generated `AGENTS.md`) are picked up
+automatically in the same mode without re-asking. Old-layout imports are rewritten into the current small-file layout
+on open, and every rewrite is verified byte-for-byte against the source before replacing anything; backups stay in
+`.hexiel/imported/`. If a project has no instruction files at all, hexiel creates a sensible default set: NASA's Power of
+10 coding rules, doc-comment standards per language (JSDoc, docstrings, Javadoc, rustdoc…), discovering a function's full
+context before editing, required unit tests that pass before completion, and checking local docs/reference library before
+researching online. Claude memories are copied both ways with a note in each tool about the other; Codex/ChatGPT local
+memories (`$CODEX_HOME/memories_v2/` or `memories/`: summary, MEMORY, raw memories, rollout summaries) are imported
+one-way into hexiel's global memory, and the global/project `MEMORY.md` indexes are loaded into the prompt.
 
 ```bash
-hexiel instructions scan | import [--yes [--commit]] | sync | restore
+hexiel instructions scan | import [--yes [--commit]] | init | sync | refresh | restore
 ```
 
 ### A small model for the small jobs (per-tool models)
@@ -602,7 +616,9 @@ semver, arithmetic) · `have` (is a program or Python package installed, and the
   *durable facts* (build/test commands, conventions, your preferences) into
   `auto-facts.md` — deduplicated, no extra model call.
 - Skills are `SKILL.md` folders from `~/.local/share/hexiel/skills/`, the
-  project, **and `~/.claude/skills/`** — Claude Code skills work unchanged.
+  project, **`~/.claude/skills/`, `~/.agents/skills/` and Codex's skills** — Claude Code and Codex/ChatGPT skills work unchanged.
+- **Scheduled jobs:** asking for something recurring ("every Monday at 8am…") loads the `schedule` tool automatically;
+  adding a job installs the every-minute OS tick (systemd user timer, cron, launchd or Task Scheduler) and verifies it.
 
 ### Self-healing — fix hexiel, then share the fix with everyone
 Crashes and provider errors are recorded to `.hexiel/incidents/`. Run `/heal`

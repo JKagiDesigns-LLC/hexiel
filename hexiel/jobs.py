@@ -39,21 +39,44 @@ def inbox_dir() -> Path:
 
 # ---------------------------------------------------------------- cron
 
-def _field(spec: str, lo: int, hi: int) -> set[int]:
+def _cron_atom(token: str, field: str) -> int:
+    token = token.strip().lower()
+    if token in NAMES:
+        return NAMES[token]
+    try:
+        return int(token)
+    except ValueError:
+        raise ValueError(f"invalid {field} value {token!r}") from None
+
+
+def _field(spec: str, lo: int, hi: int, field: str = "cron") -> set[int]:
     out: set[int] = set()
+    if not spec.strip():
+        raise ValueError(f"{field} field is empty")
     for part in spec.lower().split(","):
+        if not part.strip():
+            raise ValueError(f"empty item in {field} field")
         step = 1
         if "/" in part:
             part, step_s = part.split("/", 1)
-            step = int(step_s)
-        if part in ("*", ""):
+            try:
+                step = int(step_s)
+            except ValueError:
+                raise ValueError(f"invalid step {step_s!r} in {field} field") from None
+            if step <= 0:
+                raise ValueError(f"step must be positive in {field} field")
+        if part.strip() == "*":
             a, b = lo, hi
         elif "-" in part:
             a_s, b_s = part.split("-", 1)
-            a, b = int(NAMES.get(a_s, a_s)), int(NAMES.get(b_s, b_s))
+            a, b = _cron_atom(a_s, field), _cron_atom(b_s, field)
+            if a > b:
+                raise ValueError(f"range {part!r} is backwards in {field} field")
         else:
-            a = int(NAMES.get(part, part))
+            a = _cron_atom(part, field)
             b = hi if step > 1 else a
+        if a < lo or b > hi:
+            raise ValueError(f"{field} value {a}-{b} is outside {lo}-{hi}")
         out.update(range(a, b + 1, step))
     return out
 
@@ -64,11 +87,12 @@ def parse_cron(expr: str) -> tuple:
     if len(parts) != 5:
         raise ValueError(f"cron needs 5 fields (minute hour day month weekday), got {expr!r}")
     minute, hour, dom, month, dow = parts
-    dows = _field(dow, 0, 7)
+    dows = _field(dow, 0, 7, "weekday")
     if 7 in dows:
         dows = (dows - {7}) | {0}
-    return (_field(minute, 0, 59), _field(hour, 0, 23), _field(dom, 1, 31), _field(month, 1, 12),
-            dows, dom != "*", dow != "*")
+    return (_field(minute, 0, 59, "minute"), _field(hour, 0, 23, "hour"),
+            _field(dom, 1, 31, "day-of-month"), _field(month, 1, 12, "month"),
+            dows, dom.strip() != "*", dow.strip() != "*")
 
 
 def cron_matches(expr: str, when: datetime.datetime) -> bool:
@@ -127,9 +151,14 @@ def _update_job(job_id: str, **fields) -> None:
 
 def add(name: str, schedule: str, prompt: str, cwd: str, model: str = "", access: str = "readonly") -> dict:
     parse_cron(schedule)                    # validate
-    job = {"id": uuid.uuid4().hex[:8], "name": name or prompt[:40], "schedule": schedule.strip(),
-           "prompt": prompt, "cwd": cwd, "model": model, "access": access, "enabled": True,
-           "created": time.time(), "last_run": None, "last_status": None}
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise ValueError("prompt is required for a scheduled job")
+    access = "full" if str(access).lower() == "full" else "readonly"
+    job = {"id": uuid.uuid4().hex[:8], "name": (name or prompt[:40]).strip()[:80],
+           "schedule": schedule.strip(), "prompt": prompt, "cwd": cwd, "model": model,
+           "access": access, "enabled": True, "created": time.time(), "last_run": None,
+           "last_status": None}
     jobs = load()
     jobs.append(job)
     save(jobs)
@@ -434,7 +463,8 @@ def run_job(job: dict, progress=None) -> tuple[bool, str]:
 def deliver(job: dict, ok: bool, answer: str) -> Path:
     inbox_dir().mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
-    path = inbox_dir() / f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', job['name'].lower())[:40]}.md"
+    ident = f"{job['id']}-" if job.get("id") else ""
+    path = inbox_dir() / f"{stamp}-{ident}{re.sub(r'[^a-z0-9]+', '-', job['name'].lower())[:40]}.md"
     path.write_text(f"# {job['name']}\n\n_{datetime.datetime.now():%Y-%m-%d %H:%M} · "
                     f"{'ok' if ok else 'FAILED'} · {job['cwd']}_\n\n{answer}\n")
     _notify(f"hexiel job: {job['name']}" + ("" if ok else " — FAILED"), answer[:180])
@@ -525,12 +555,14 @@ def install() -> str:
         subprocess.run(["launchctl", "load", str(plist)], capture_output=True)
         return f"launchd agent {plist}"
     unit_dir = Path.home() / ".config/systemd/user"
+    systemd_error = ""
     if shutil.which("systemctl") and subprocess.run(["systemctl", "--user", "is-system-running"],
                                                    capture_output=True).returncode in (0, 1):
         unit_dir.mkdir(parents=True, exist_ok=True)
+        exec_start = " ".join(f'"{c}"' if any(ch.isspace() for ch in c) or '"' in c else c for c in cmd)
         (unit_dir / "hexiel-jobs.service").write_text(
             "[Unit]\nDescription=hexiel scheduled jobs tick\n\n[Service]\nType=oneshot\n"
-            f"ExecStart={' '.join(cmd)}\n")
+            f"ExecStart={exec_start}\n")
         (unit_dir / "hexiel-jobs.timer").write_text(
             "[Unit]\nDescription=Run hexiel scheduled jobs every minute\n\n[Timer]\n"
             "OnCalendar=*-*-* *:*:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n")
@@ -539,8 +571,10 @@ def install() -> str:
                            capture_output=True, text=True)
         if r.returncode == 0:
             return "systemd user timer hexiel-jobs.timer (every minute)"
+        systemd_error = (r.stderr or r.stdout).strip()[:240]
     if not shutil.which("crontab"):
-        return ("no scheduler found: install cron (e.g. `sudo pacman -S cronie`) or enable "
+        return (f"systemd timer failed: {systemd_error}" if systemd_error else
+                "no scheduler found: install cron (e.g. `sudo pacman -S cronie`) or enable "
                 "systemd user services, then run `hexiel jobs install`")
     line = f"* * * * * {' '.join(cmd)} >/dev/null 2>&1  # hexiel-jobs"
     current = subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout
@@ -556,6 +590,12 @@ def installed() -> bool:
     if sys.platform == "darwin":
         return (Path.home() / "Library/LaunchAgents/tech.hexiel.jobs.plist").exists()
     if (Path.home() / ".config/systemd/user/hexiel-jobs.timer").exists():
+        if shutil.which("systemctl"):
+            enabled = subprocess.run(["systemctl", "--user", "is-enabled", "hexiel-jobs.timer"],
+                                     capture_output=True).returncode == 0
+            active = subprocess.run(["systemctl", "--user", "is-active", "hexiel-jobs.timer"],
+                                    capture_output=True).returncode == 0
+            return enabled and active
         return True
     if not shutil.which("crontab"):
         return False

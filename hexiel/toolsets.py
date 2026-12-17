@@ -5,6 +5,7 @@ A group loads automatically when the project looks like it needs it (e.g. data
 files present), when listed in settings.toolsets, or on demand: the always-
 present, tiny `load_tools` tool lets the model pull a group in mid-session."""
 
+import re
 from pathlib import Path
 
 GROUPS = {
@@ -283,13 +284,35 @@ def wants_media(text: str) -> bool:
     )
 
 
+_SCHEDULE_RE = re.compile(
+    r"\b(?:schedul(?:e|ed|ing)|recurring|repeating|periodic(?:ally)?|cron|automation|automate|"
+    r"every\s+(?:day|weekday|weekend|week|month|hour|morning|evening|night|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+\s*(?:minutes?|hours?|days?))|"
+    r"daily|weekly|monthly|yearly|remind\s+me|set\s+(?:up\s+)?a\s+(?:reminder|timer|job|task))\b",
+    re.I,
+)
+
+
+def wants_schedule(text: str) -> bool:
+    """True when a message asks for a recurring/scheduled job (the schedule tool group should load)."""
+    return bool(_SCHEDULE_RE.search((text or "")[:2000]))
+
+
 def autoload(session, text: str) -> str:
-    """Load the media group for a picture request (toolsets = "auto" only). Returns what was added, or ''."""
-    if getattr(session.settings, "toolsets", "auto") != "auto" or "media" in getattr(
-        session, "loaded_toolsets", {"media"}
-    ):
+    """Load media for a picture request and schedule for a recurring-job request (toolsets = "auto"
+    only). Returns what was added, or ''."""
+    if getattr(session.settings, "toolsets", "auto") != "auto":
         return ""
-    return load(session, "media") if wants_media(text) else ""
+    loaded = getattr(session, "loaded_toolsets", None)
+    if loaded is None:
+        loaded = set()
+        session.loaded_toolsets = loaded
+    added = []
+    if "media" not in loaded and wants_media(text):
+        added.append(load(session, "media"))
+    if "schedule" not in loaded and wants_schedule(text):
+        added.append(load(session, "schedule"))
+    return "; ".join(a for a in added if a)
 
 
 def load(session, group: str) -> str:

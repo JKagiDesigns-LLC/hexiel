@@ -33,3 +33,12 @@ def test_the_rules_that_must_survive_the_rewrite_are_still_there():
 def test_full_prompt_still_assembles(tmp_path):
     full = prompt.build_system_prompt(str(tmp_path), "", "")
     assert full.startswith("You are hexiel") and "# Memory" in full and "# Skills" in full
+
+
+def test_memory_indexes_are_loaded_into_the_prompt(tmp_path):
+    from hexiel import memory as memory_mod
+    d = memory_mod.project_memory_dir(str(tmp_path))
+    d.mkdir(parents=True)
+    (d / "MEMORY.md").write_text("- [Java 21](java.md) — user uses Java 21\n")
+    full = prompt.build_system_prompt(str(tmp_path), "", "")
+    assert "Remembered so far" in full and "user uses Java 21" in full

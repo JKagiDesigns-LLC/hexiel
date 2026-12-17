@@ -20,11 +20,16 @@ def memory_dir() -> Path:
 
 
 def skills_dirs() -> list[Path]:
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     dirs = [home_data_dir() / "skills"]
-    # compat with existing Claude Code skills so nothing has to be copied over
+    # compat with existing Claude Code and OpenAI Codex/ChatGPT skills so nothing has to be copied over
     dirs.append(Path.home() / ".claude" / "skills")
+    dirs.append(Path.home() / ".agents" / "skills")
+    dirs.append(codex_home / "skills")
     dirs.append(Path.cwd() / ".hexiel" / "skills")
     dirs.append(Path.cwd() / ".claude" / "skills")
+    dirs.append(Path.cwd() / ".agents" / "skills")
+    dirs.append(Path.cwd() / ".codex" / "skills")
     return dirs
 
 

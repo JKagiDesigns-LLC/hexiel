@@ -55,7 +55,9 @@ top level of `knowledge/` go to the topic `general`.
 ## How the model uses it
 
 - When the library has content, hexiel's system prompt lists your topics (one short block —
-  nothing at all if the library is empty) and the `knowledge_search` tool is loaded.
+  nothing at all if the library is empty) and the `knowledge_search` tool is loaded. Generated
+  project instruction indexes (`.hexiel/instructions/INDEX.md` and the primary `AGENTS.md`) list
+  the same topics and their folders, so the model can also read the docs directly.
 - For version-specific questions the model searches **first** and cites the `[file]` it
   used. `topic` narrows the search; `java` matches `java-21` and `java-17`, `java-21`
   matches only that one.

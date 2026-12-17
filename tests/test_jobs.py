@@ -29,6 +29,35 @@ def test_cron_matching():
         J.parse_cron("every monday")
 
 
+def test_invalid_cron_values_and_empty_prompts_are_rejected(tmp_path):
+    for bad in ("99 * * * *", "* 25 * * *", "* * * 13 *", "* * * * mon-sun", "*/0 * * * *"):
+        with pytest.raises(ValueError):
+            J.parse_cron(bad)
+    with pytest.raises(ValueError):
+        J.add("x", "* * * * *", "   ", str(tmp_path))
+    with pytest.raises(ValueError):
+        J.add("x", "every monday", "do it", str(tmp_path))
+
+
+def test_install_systemd_writes_units_and_enables_timer(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.setattr(J.sys, "platform", "linux")
+    monkeypatch.setattr(J.shutil, "which", lambda name: "/usr/bin/systemctl" if name == "systemctl" else None)
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(J.subprocess, "run", fake_run)
+    assert "systemd user timer" in J.install()
+    unit = tmp_path / ".config/systemd/user/hexiel-jobs.timer"
+    svc = tmp_path / ".config/systemd/user/hexiel-jobs.service"
+    assert unit.exists() and svc.exists()
+    assert "ExecStart=" in svc.read_text() and "hexiel" in svc.read_text()
+    assert any("enable" in c for c in calls)
+
+
 def test_tick_runs_due_jobs_once_and_catches_up(tmp_path):
     job = J.add("weekly report", "0 8 * * 1", "summarise", str(tmp_path))
     created = D.fromtimestamp(job["created"])

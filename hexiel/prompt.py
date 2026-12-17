@@ -72,9 +72,10 @@ is in.
   `python` script and print only what you need; make independent calls in one
   turn; use `task` for open-ended searches. Never re-run variants of a call
   whose output was huge or useless.
-- Data, docs, knowledge, research, media (images/video) and container tools
-  load with `load_tools`; use them instead of reading whole data files or
-  documents, or scripting images, video or docker by hand.
+- Data, docs, knowledge, research, media (images/video), schedule (recurring
+  jobs) and container tools load with `load_tools`; use them instead of
+  reading whole data files or documents, or scripting images, video or docker
+  by hand.
 - Three or more steps: start with the `todo` tool and finish the whole list.
   If the user asks for a plan to confirm first, write it and stop.
 - Save the user's corrections and confirmed preferences to memory.
@@ -188,6 +189,28 @@ def _project_docs(cwd: str) -> str:
     return "\n\n".join(parts)
 
 
+MEMORY_INDEX_CAP = 4000
+
+
+def _memory_index(cwd: str) -> str:
+    """The global and project MEMORY.md indexes, loaded into context (capped) so the model knows
+    what it already remembers without having to read every memory file."""
+    parts: list[str] = []
+    for scope, directory in (("Global", memory_mod.memory_dir()),
+                             ("Project", memory_mod.project_memory_dir(cwd))):
+        index = directory / "MEMORY.md"
+        try:
+            text = index.read_text().strip()
+        except OSError:
+            continue
+        if not text:
+            continue
+        if len(text) > MEMORY_INDEX_CAP:
+            text = text[:MEMORY_INDEX_CAP] + f"\n[… memory index truncated — full list in {index}]"
+        parts.append(f"### {scope} memories ({directory})\n{text}")
+    return "\n\n".join(parts)
+
+
 def env_note(cwd: str) -> str:
     """Facts that change too often to live in the (cached) system prompt: date, git state.
     Runs fresh on each real user turn — a few dozen new tokens, while the long stable
@@ -214,6 +237,8 @@ def build_system_prompt(cwd: str, skills_section: str, tooling_section: str,
         project_dir_name=Path(cwd).name,
         project_memory_dir=memory_mod.project_memory_dir(cwd),
     )
+    if index := _memory_index(cwd):
+        memory_block += "\n# Remembered so far (MEMORY.md index)\n\n" + index
     docs = _project_docs(cwd)
     sections = [BASE_PROMPT, f"# Environment\n\n{env}"]
     if tooling_section:

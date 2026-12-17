@@ -36,6 +36,15 @@ def test_containers_load_by_themselves_in_a_docker_project(tmp_path):
     assert not TS._looks_like("media", str(tmp_path))      # media only on request
 
 
+def test_schedule_group_autoloads_for_scheduling_requests(tmp_path):
+    session = SimpleNamespace(tools=[], cwd=str(tmp_path), loaded_toolsets=set(),
+                              settings=SimpleNamespace(toolsets="auto"))
+    assert TS.wants_schedule("every weekday at 8am, summarise sales.csv")
+    assert "schedule" in TS.autoload(session, "every weekday at 8am, summarise sales.csv")
+    assert any(t.name == "schedule" for t in session.tools)
+    assert TS.autoload(session, "schedule another report every day") == ""
+
+
 def test_load_tools_adds_media_once(tmp_path):
     session = SimpleNamespace(tools=[], cwd=str(tmp_path))
     TS.install(session, SimpleNamespace(toolsets="auto"))

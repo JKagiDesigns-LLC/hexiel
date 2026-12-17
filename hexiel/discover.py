@@ -175,20 +175,26 @@ def scan_claude_code() -> list[Finding]:
 def scan_codex() -> list[Finding]:
     home = _home()
     out = []
-    auth = _json(home / ".codex" / "auth.json")
-    if f := _key("OPENAI_API_KEY", auth.get("OPENAI_API_KEY"), _tilde(home / ".codex" / "auth.json"), "Codex"):
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    auth = _json(codex / "auth.json")
+    if f := _key("OPENAI_API_KEY", auth.get("OPENAI_API_KEY"), _tilde(codex / "auth.json"), "Codex"):
         out.append(f)
     if isinstance(auth.get("tokens"), dict) and auth["tokens"]:
-        out.append(Finding("login", "Codex — ChatGPT login", _tilde(home / ".codex" / "auth.json"), "Codex",
+        out.append(Finding("login", "Codex — ChatGPT login", _tilde(codex / "auth.json"), "Codex",
                            note="a ChatGPT subscription login, not an API key: hexiel cannot use it. Use an OpenAI API key "
                                 "(https://platform.openai.com/api-keys) instead"))
-    cfg = _toml(home / ".codex" / "config.toml")
+    cfg = _toml(codex / "config.toml")
     for name, entry in (cfg.get("mcp_servers") or {}).items():
         if isinstance(entry, dict):
             shaped = {k: v for k, v in entry.items() if k in ("command", "args", "env", "url")}
-            out.append(Finding("mcp", name, _tilde(home / ".codex" / "config.toml"), "Codex", json.dumps(shaped)))
-    if (home / ".codex" / "AGENTS.md").is_file():
-        out.append(Finding("rules", "AGENTS.md", _tilde(home / ".codex" / "AGENTS.md"), "Codex", note="read as-is by hexiel"))
+            out.append(Finding("mcp", name, _tilde(codex / "config.toml"), "Codex", json.dumps(shaped)))
+    for name in ("AGENTS.override.md", "AGENTS.md"):
+        if (codex / name).is_file():
+            out.append(Finding("rules", name, _tilde(codex / name), "Codex", note="read as-is by hexiel"))
+    for mem in (codex / "memories_v2", codex / "memories"):
+        if mem.is_dir() and any(mem.glob("*.md")):
+            out.append(Finding("memory", "Codex memories", _tilde(mem), "Codex",
+                               note="imported into hexiel's memory by `hexiel instructions sync`"))
     return out
 
 

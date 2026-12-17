@@ -83,7 +83,20 @@ def test_a_failing_compact_model_falls_back_to_the_current_one(tmp_path, monkeyp
     s, events, _ = setup(tmp_path, monkeypatch, local, cloud)
     s.compact(local, manual=True)
     assert "SUMMARY by small" in joined(s)
-    assert any(e[0] == "note" and "could not summarize with cloud" in e[1] and "local" in e[1] for e in events)
+    assert any(e[0] == "note" and "cloud couldn't summarize" in e[1] and "summarized with local" in e[1] for e in events)
+
+
+def test_a_compact_model_known_to_be_unavailable_is_skipped(tmp_path, monkeypatch):
+    """An account already marked unusable (over budget, credits spent) is not paid a 429 to learn it —
+    the next model in the compaction chain writes the summary."""
+    local, cloud = Writer(), Writer()
+    s, events, _ = setup(tmp_path, monkeypatch, local, cloud)
+    monkeypatch.setattr("hexiel.availability.unusable",
+                        lambda mc: {"until": 0, "kind": "credit", "reason": "monthly usage limit"}
+                        if mc.name == "cloud" else None)
+    s.compact(local, manual=True)
+    assert local.calls and not cloud.calls and "SUMMARY by small" in joined(s)
+    assert not any(e[0] == "note" and "couldn't summarize" in e[1] for e in events)
 
 
 def test_a_missing_api_key_falls_back_with_a_note(tmp_path, monkeypatch):

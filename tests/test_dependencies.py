@@ -22,6 +22,8 @@ OPTIONAL = {
     "yaml": "PyYAML, only for *writing* YAML in dataconv; reading has a built-in subset reader",
     "jsonschema": "JSON-Schema validation when installed; dataconv has built-in checks otherwise",
     "faster_whisper": "local speech-to-text for look op=transcript when installed (whisper CLI also accepted)",
+    "sympy": "symbolic/exact maths for op=calc when installed; maths.py evaluates plain arithmetic in the stdlib without it",
+    "pint": "full unit conversion for op=units when installed; maths.py carries a built-in table of the common ones",
 }
 # transitive: installed because a declared dependency requires them
 TRANSITIVE = {

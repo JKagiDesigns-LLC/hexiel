@@ -2477,6 +2477,7 @@ class Session:
         transcript = self._transcript(head, budget_chars=int(window * 0.6) * 4)
         out_parts = []
         failure = None
+        failed = None
         try:
             for mc, prov in self._compaction_models(provider):
                 out_parts.clear()
@@ -2496,9 +2497,7 @@ class Session:
                     break
                 except (llm.ProviderError, httpx.HTTPError) as exc:
                     failure = exc
-                    if mc is not self.model_config:        # the faster model failed: try the session's own
-                        self.on_event("note", f"⚠ could not summarize with {mc.name} ({str(exc)[:120]}) — "
-                                              f"using {self.model_config.name} instead")
+                    failed = (mc, exc)
         except BaseException:
             self.compacting = False
             raise
@@ -2506,6 +2505,10 @@ class Session:
             if self.active_model:
                 self.active_model = ""
                 self.on_event("model_active")
+        if failure is None and failed is not None:      # a faster model fell over and the next one did the job
+            failed_mc, failed_exc = failed
+            self.on_event("note", f"⚠ {failed_mc.name} couldn't summarize ({str(failed_exc)[:120]}) — "
+                                  f"summarized with {mc.name} instead")
         if failure is not None:
             self.compacting = False
             self.messages = messages  # uncompacted
@@ -2571,13 +2574,15 @@ class Session:
     def _compaction_models(self, provider) -> list:
         """(model profile, provider) pairs to try, in order: the compact_profile model (usually a fast cloud model,
         so a summary takes seconds instead of many minutes on slow local hardware), then this session's own."""
+        from .availability import unusable
         pairs = []
         name = getattr(self.settings, "compact_profile", "")
         if name and name != self.model_config.name:
             from .config import load_config
             try:
                 mc = load_config().model(name)
-                pairs.append((mc, llm.make_provider(mc, self.settings)))
+                if unusable(mc) is None:      # its cloud account is already known to be out: don't pay for the 429
+                    pairs.append((mc, llm.make_provider(mc, self.settings)))
             except (KeyError, ValueError, SystemExit):     # unknown profile or no API key: just use our own model
                 self.on_event("note", f"⚠ compact_profile {name!r} is not usable (unknown profile or missing API key) "
                                       "— summarizing with the current model")
@@ -2586,7 +2591,8 @@ class Session:
             from .config import load_config
             try:
                 mc = load_config().model(fallback)
-                pairs.append((mc, llm.make_provider(mc, self.settings)))
+                if unusable(mc) is None:
+                    pairs.append((mc, llm.make_provider(mc, self.settings)))
             except (KeyError, ValueError, SystemExit):
                 pass
         pairs.append((self.model_config, provider))

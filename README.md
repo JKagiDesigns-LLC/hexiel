@@ -186,9 +186,11 @@ approval prompts, hexiel's todo list as the plan, Ask/Auto modes, its own MCP se
   upgrade (Pro → Max) or a credit top-up shows up as a bigger budget and a new
   "$ left" figure without editing `config.toml`. Under the bar: what is left and when
   the plan renews, what today cost, this week's pace, and the day the money runs out
-  at that pace. (Ollama's paid plans have no daily cap — only monthly credits.) Pin
-  your own cap and cycle day with `detect_limits = false` in that account's
-  `[spend.NAME]` table; `/usage` prints the same for every account.
+  at that pace. DeepInfra follows the prepaid wallet balance and the month's itemised
+  spend, and OpenRouter follows purchased credits vs usage, so top-ups and purchases
+  grow the bar on the next refresh. (Ollama's paid plans have no daily cap — only
+  monthly credits.) Pin your own cap and cycle day with `detect_limits = false` in
+  that account's `[spend.NAME]` table; `/usage` prints the same for every account.
 - **Activity line:** while hexiel works, the bottom-left shows what it's doing —
   thinking, writing, running your tests — with elapsed time and tokens.
   `Ctrl+C` stops a turn — double-tapping `Esc` also stops the current task
@@ -575,6 +577,8 @@ docstrings and comments, and by meaning when an embedding model such as `nomic-e
 instead of a grep chain) · `where_is` · `callers` · `outline` · `symbols`. And exact answers
 with no model in the loop: `util` (date math, units, regex test, JSON paths, CSV column stats, hashes, base64,
 semver, arithmetic) · `have` (is a program or Python package installed, and the install command for this OS when not).
+Optional maths toolset: `maths` (exact symbolic algebra/calculus with sympy, full unit conversion with pint, and
+statistics with stdlib/numpy — plain arithmetic and common units work without the `maths` extra).
 
 ### Context discipline
 - **Auto-compaction, Claude-Code style:** at 82% of the context window, older

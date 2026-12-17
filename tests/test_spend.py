@@ -84,6 +84,10 @@ class Fake(BaseHTTPRequestHandler):
     seen: list = []
     allowance: float = 0.0         # what /api/balance reports this run: 0 = the endpoint says nothing
     balance: dict | None = None    # a full /api/balance reply (ollama.com's real shape) — wins over allowance
+    di_balance: float = -38.34     # the DeepInfra wallet: stripe_balance (signed, negative = you own it)
+    di_spend_cents: int = 2866     # what /payment/usage itemises for the month, in cents
+    credits: float = 100.5         # OpenRouter: credits purchased, in dollars
+    usage: float = 25.75           # OpenRouter: what has been used of them, in dollars
 
     def log_message(self, *a):
         pass
@@ -114,6 +118,15 @@ class Fake(BaseHTTPRequestHandler):
                     {"object": "page", "data": [{"object": "bucket", "results": [
                         {"object": "organization.costs.result", "amount": {"value": 0.5, "currency": "usd"}}]}],
                      "has_more": False, "next_page": None})
+        elif url.path == "/payment/checklist":                       # dollars, signed balance
+            body = {"stripe_balance": Fake.di_balance, "recent": Fake.di_spend_cents / 100.0,
+                    "limit": 50.0, "suspended": False}
+        elif url.path == "/payment/usage":                           # costs in cents, month intervals in epoch ms
+            body = {"months": [{"period": "2026.12",
+                                "interval": {"fr": 1796083200000, "to": 1798761599999},
+                                "items": [{"model": {"model_name": "m"}, "cost": Fake.di_spend_cents}]}]}
+        elif url.path == "/api/v1/credits":
+            body = {"data": {"total_credits": Fake.credits, "total_usage": Fake.usage}}
         else:
             self.send_response(404)
             self.end_headers()
@@ -131,11 +144,15 @@ def fake(monkeypatch):
     server = HTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
-    for name in ("OLLAMA_URL", "ANTHROPIC_URL", "OPENAI_URL"):
+    for name in ("OLLAMA_URL", "ANTHROPIC_URL", "OPENAI_URL", "DEEPINFRA_URL", "OPENROUTER_URL"):
         monkeypatch.setattr(spend, name, base)
     Fake.seen = []
     Fake.allowance = 0.0
     Fake.balance = None
+    Fake.di_balance = -38.34
+    Fake.di_spend_cents = 2866
+    Fake.credits = 100.5
+    Fake.usage = 25.75
     yield Fake
     server.shutdown()
 
@@ -245,6 +262,88 @@ def test_the_plans_own_period_and_remainder_drive_the_bar(fake, monkeypatch):
     [row] = spend.totals(pinned, today)
     assert row["since"] == dt.date(2026, 10, 23) and row["limit"] == 60 and row["limit_source"] == "config"
     assert row["left"] == pytest.approx(60 - 5.16) and row["renews"] == dt.date(2026, 11, 23)
+
+
+def test_deepinfra_follows_the_wallet_and_a_topup_grows_the_bar(fake, monkeypatch):
+    """The prepaid wallet's balance and the month's itemised spend come from api.deepinfra.com/payment —
+    so a top-up (manual or the account's auto-top-up) shows up on the next refresh, growing the bar."""
+    monkeypatch.setenv("DEEPINFRA_API_KEY", "sk-di-test")
+
+    class FrozenDate(dt.date):          # the usage month must contain "today" without rolling over
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 15)
+    monkeypatch.setattr(spend.dt, "date", FrozenDate)
+    monkeypatch.setattr(spend, "SNAPSHOT_SECONDS", 0)
+    s = Settings(spend={"deepinfra": {"limit": 60, "stop_at": 1.0}})
+    spend.refresh(s, force=True)
+    today = dt.date(2026, 12, 15)
+    [row] = spend.totals(s, today)
+    assert row["account"] == "deepinfra" and row["source"] == "provider"
+    assert row["usd"] == pytest.approx(28.66)                          # the month's itemised spend
+    assert row["left"] == pytest.approx(38.34) and row["limit_source"] == "plan"
+    assert row["limit"] == pytest.approx(28.66 + 38.34) and row["pct"] == 42
+    assert row["since"] == dt.date(2026, 12, 1) and row["renews"] == dt.date(2026, 12, 31)
+    assert row["plan_usd"] == 50                              # the account's own spending cap
+    notes = spend.alerts(s)
+    assert any("$50.00" in n and "deepinfra" in n for n in notes)
+    assert spend.alerts(s) == []                              # the cap is said once, not every refresh
+    # a top-up is visible on the next refresh: the bar grows, the share of it spent shrinks
+    Fake.di_balance = -138.34
+    spend.refresh(s, force=True)
+    [row] = spend.totals(s, today)
+    assert row["left"] == pytest.approx(138.34) and row["pct"] == 17
+    # the wallet runs dry mid-month: 100 % of what is there, and the hard stop engages
+    Fake.di_balance = 0.0
+    spend.refresh(s, force=True)
+    [row] = spend.totals(s, today)
+    assert row["left"] == 0.0 and row["pct"] == 100
+    assert "over its budget" in spend.over_budget(s, "deepinfra")
+
+
+def test_deepinfra_speaks_for_profiles_that_name_the_host(fake, monkeypatch):
+    """Without a billing= field the models are billed to the host — the same wallet is followed there."""
+    monkeypatch.setenv("DEEPINFRA_API_KEY", "sk-di-test")
+
+    class FrozenDate(dt.date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 15)
+    monkeypatch.setattr(spend.dt, "date", FrozenDate)
+    monkeypatch.setattr(spend, "SNAPSHOT_SECONDS", 0)
+    spend.record("api.deepinfra.com", "m/x", {"prompt_tokens": 10, "completion_tokens": 10})
+    s = Settings()
+    spend.refresh(s, force=True)
+    [row] = spend.totals(s, dt.date(2026, 12, 15))
+    assert row["account"] == "api.deepinfra.com" and row["source"] == "provider"
+    assert row["usd"] == pytest.approx(28.66) and row["left"] == pytest.approx(38.34)
+
+
+def test_openrouter_follows_purchased_credits_and_a_recharge(fake, monkeypatch):
+    """openrouter.ai has no billing month: the bar is what has been used of the credits purchased, and a
+    purchase grows it on the next refresh. The account is discovered from the ledger — no [spend.*] edit."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(spend, "SNAPSHOT_SECONDS", 0)
+    spend.record("openrouter.ai", "anthropic/claude-sonnet-4", {"prompt_tokens": 10, "completion_tokens": 10})
+    s = Settings()
+    spend.refresh(s, force=True)
+    [row] = spend.totals(s)
+    assert row["account"] == "openrouter.ai" and row["source"] == "provider"
+    assert row["usd"] == pytest.approx(25.75) and row["left"] == pytest.approx(100.5 - 25.75)
+    assert row["limit"] == pytest.approx(100.5) and row["pct"] == 25
+    Fake.credits, Fake.usage = 200.5, 30.75                          # bought more, spent a little more
+    spend.refresh(s, force=True)
+    [row] = spend.totals(s)
+    assert row["limit"] == pytest.approx(200.5) and row["usd"] == pytest.approx(30.75)
+
+
+def test_a_host_account_without_a_known_billing_api_is_left_to_the_ledger(monkeypatch):
+    spend.record("api.togetherai.com", "m/x", {"prompt_tokens": 10, "completion_tokens": 10})
+    s = Settings()
+    spend.refresh(s, force=True)              # no adapter, no key: nothing is asked, nothing written
+    assert "api.togetherai.com" not in spend._read("spend-remote.json")
+    [row] = spend.totals(s)
+    assert row["account"] == "api.togetherai.com" and row["source"] == "estimate"
 
 
 def test_the_sidebar_says_what_is_left_and_when_it_renews(fake, monkeypatch):

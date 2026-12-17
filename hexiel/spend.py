@@ -14,6 +14,11 @@ ledger otherwise:
              credits you added, and "left" is the provider's own remainder.
   anthropic  the Admin API cost report, with an Admin key (ANTHROPIC_ADMIN_KEY; organisations only)
   openai     the organisation costs API, with an Admin key (OPENAI_ADMIN_KEY)
+  deepinfra  api.deepinfra.com/payment/checklist + /payment/usage, with the profile's API key: the prepaid
+             wallet's balance (a top-up — manual or the account's auto-top-up — grows the budget on the next
+             refresh) and the month's itemised spend
+  openrouter openrouter.ai/api/v1/credits, with the profile's API key: credits purchased and what has been
+             used of them (lifetime figures — the account has no billing month)
   estimate   tokens × price: built-in Claude prices, the per-token rate Ollama last reported, or [spend.prices]
 
 Besides the cycle figure, every account shows what today cost and the pace of the last week (dollars a day), so a
@@ -51,7 +56,11 @@ from .config import home_data_dir
 OLLAMA_URL = "https://ollama.com"
 ANTHROPIC_URL = "https://api.anthropic.com"
 OPENAI_URL = "https://api.openai.com"
-KEY_ENV = {"ollama": "OLLAMA_API_KEY", "anthropic": "ANTHROPIC_ADMIN_KEY", "openai": "OPENAI_ADMIN_KEY"}
+DEEPINFRA_URL = "https://api.deepinfra.com"
+OPENROUTER_URL = "https://openrouter.ai"
+KEY_ENV = {"ollama": "OLLAMA_API_KEY", "anthropic": "ANTHROPIC_ADMIN_KEY", "openai": "OPENAI_ADMIN_KEY",
+           "deepinfra": "DEEPINFRA_API_KEY", "api.deepinfra.com": "DEEPINFRA_API_KEY",
+           "openrouter": "OPENROUTER_API_KEY", "openrouter.ai": "OPENROUTER_API_KEY"}
 KEEP_DAYS = 70                     # ledger days kept: enough for the longest cycle plus the one before
 REFRESH_MINUTES = 5                # how often a provider is asked (all processes share the answer)
 SNAPSHOT_SECONDS = 15              # the sidebar redraws every second; the figures are recomputed this often
@@ -272,6 +281,14 @@ def _num(value) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _ms_date(value) -> dt.date | None:
+    """1796083200000 → date(2026, 12, 1); None when it is not epoch milliseconds."""
+    try:
+        return dt.datetime.fromtimestamp(int(value) / 1000, tz=dt.timezone.utc).date()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
 def _price(model: str, settings, rates: dict) -> tuple | None:
     """(input, output, cache read, cache write) dollars per million tokens, or None when unknown."""
     prices = (getattr(settings, "spend", None) or {}).get("prices") or {}
@@ -429,14 +446,112 @@ def fetch_openai(key: str, since: dt.date) -> float:
     return total
 
 
+def fetch_deepinfra(key: str, since: dt.date) -> dict:
+    """What api.deepinfra.com/payment says about the prepaid wallet, as the keys totals() reads (BALANCE_KEYS):
+
+        GET /payment/checklist → {"stripe_balance": -38.34, "limit": 50.0, "suspended": false, …}
+        GET /payment/usage     → {"months": [{"period": "2026.12", "interval": {"fr": …ms, "to": …ms},
+                                              "items": [{"cost": 2866}]}]}        # costs in cents
+
+    → included_left 38.34 (the prepaid balance — stripe_balance is signed, negative means you own it),
+      usd the month's itemised spend, period_from/period_until the usage month (the wallet has no
+    configured cycle: the month the provider reports wins), plan_usd the account's own spending cap
+    (stable across top-ups — the "plan changed" alert fires only when the user changes it). A top-up —
+    manual or the account's auto-top-up — shows up as a bigger included_left on the next refresh, so the
+    bar grows instead of overflowing. `since` is the caller's cycle start, used only when the usage reply
+    has no current month. Raised when the checklist reply has no balance, so the caller keeps what it
+    had; a failed usage read keeps the balance and loses only the spend figure."""
+    checklist = _get(f"{DEEPINFRA_URL}/payment/checklist", {"authorization": f"Bearer {key}"},
+                     {"compute_owed": "true"})
+    if not isinstance(checklist, dict):
+        raise RuntimeError("the checklist reply is not an object")
+    balance = _num(checklist.get("stripe_balance"))
+    if balance is None:
+        raise RuntimeError("no balance in the checklist reply")
+    out: dict = {"included_left": max(0.0, -balance)}
+    limit = _num(checklist.get("limit"))
+    if limit is not None and limit > 0:
+        out["plan_usd"] = limit
+    try:
+        usage = _get(f"{DEEPINFRA_URL}/payment/usage", {"authorization": f"Bearer {key}"}, {"from": "current"})
+    except Exception:  # noqa: BLE001 - the balance is the signal; the spend figure is best effort
+        usage = {}
+    today = dt.date.today()
+    month = next((m for m in (usage.get("months") or [])
+                  if isinstance(m, dict) and isinstance(m.get("interval"), dict)
+                  and (start := _ms_date(m["interval"].get("fr"))) and (end := _ms_date(m["interval"].get("to")))
+                  and start <= today <= end), None)
+    if month:
+        out["period_from"], out["period_until"] = start.isoformat(), end.isoformat()
+        out["usd"] = sum(float((i or {}).get("cost") or 0) for i in month.get("items") or []) / 100.0
+    elif not usage:
+        out["period_from"] = cycle_start(1).isoformat()
+    return out
+
+
+def fetch_openrouter(key: str, since: dt.date) -> dict:
+    """What openrouter.ai/api/v1/credits says: {"data": {"total_credits": 100.5, "total_usage": 25.75}} —
+    credits purchased and what has been used of them, in dollars. The figures are lifetime (the account
+    has no billing month), so no period is reported: the bar shows "used of purchased" and a purchase or
+    top-up grows it on the next refresh. `since` is not used. Raised when the reply has no figures, so
+    the caller keeps what it had."""
+    data = _get(f"{OPENROUTER_URL}/api/v1/credits", {"authorization": f"Bearer {key}"}, None)
+    data = data.get("data") if isinstance(data, dict) else None
+    purchased, used = _num((data or {}).get("total_credits")), _num((data or {}).get("total_usage"))
+    if purchased is None:
+        raise RuntimeError("no credits in the reply")
+    return {"usd": max(0.0, used or 0.0), "included_left": max(0.0, purchased - (used or 0.0))}
+
+
+# Accounts a billing API answers for, by the account name the models are billed to: the host when a
+# profile has no `billing =` field, the custom name when it does ("deepinfra", "openrouter", …). Add a
+# provider here (and a fetch_* above) and its users get live balance and spend without any other change.
+BALANCE_ADAPTERS = {
+    "deepinfra": fetch_deepinfra,
+    "api.deepinfra.com": fetch_deepinfra,
+    "openrouter": fetch_openrouter,
+    "openrouter.ai": fetch_openrouter,
+}
+
+
+def accounts_in_play(settings) -> list[str]:
+    """Every account hexiel is or may be billed to: the [spend.*] sections plus the accounts that already
+    appear on the ledger. refresh() walks this list, so a provider you have used is asked about itself —
+    balance, period, top-ups — without any config edit."""
+    names = set(accounts(settings))
+    for per_account in _read("spend.json").get("days", {}).values():
+        names.update(per_account)
+    names.discard("")
+    return sorted(names)
+
+
+def _account_key(name: str, conf: dict) -> str:
+    """The API key that asks an account about itself: the [spend.NAME] key_env, then the api_key_env of a
+    model profile billed to the account (how OpenRouter and friends usually carry their key), then the
+    built-in key per account name."""
+    env = conf.get("key_env") or KEY_ENV.get(name, "")
+    if env and os.environ.get(env):
+        return os.environ[env]
+    try:
+        from .config import load_config
+        for mc in load_config().models.values():
+            if account_for(mc) == name and getattr(mc, "api_key_env", "") and os.environ.get(mc.api_key_env):
+                return os.environ[mc.api_key_env]
+    except Exception:  # noqa: BLE001 - a missing config must not keep the known providers out
+        pass
+    return ""
+
+
 def refresh(settings, force: bool = False) -> None:
     """Ask each provider that can say what you spent (at most every REFRESH_MINUTES across all processes)."""
     accts = accounts(settings)
-    for name in ("ollama", "anthropic", "openai"):
-        conf = accts.get(name) or {"cycle_day": 1, "key_env": KEY_ENV[name]}
-        key = os.environ.get(conf["key_env"] or KEY_ENV[name], "")
+    for name in accounts_in_play(settings):
+        conf = accts.get(name) or {"cycle_day": 1, "key_env": ""}
+        key = _account_key(name, conf)
         if not key:
             continue
+        if name not in ("ollama", "anthropic", "openai") and name not in BALANCE_ADAPTERS:
+            continue                                       # no billing API known for this account: the ledger stays the meter
         follow = conf.get("detect_limits", True)
         since = cycle_start(conf["cycle_day"])
         with _thread_lock:
@@ -462,8 +577,14 @@ def refresh(settings, force: bool = False) -> None:
                     entry["usd"], entry["rates"], entry["days"] = fetch_ollama(key, since)
                 elif name == "anthropic":
                     entry["usd"] = fetch_anthropic(key, since)
-                else:
+                elif name == "openai":
                     entry["usd"] = fetch_openai(key, since)
+                else:
+                    got = BALANCE_ADAPTERS[name](key, since)
+                    if not follow:
+                        got.pop("period_from", None)          # detect_limits = false pins the config's cycle
+                        got.pop("period_until", None)
+                    entry.update(got)
             except Exception as exc:  # noqa: BLE001 - shown as "estimate", with the reason in /usage
                 entry["error"] = f"{type(exc).__name__}: {exc}"[:200]
                 if cached.get("rates"):

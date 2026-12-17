@@ -37,6 +37,8 @@ GROUPS = {
     "receipts": "receipts and invoices from pictures: OCR, then vendor/date/tax/total into a CSV or XLSX",
     "printables": "a CSV into print-ready pages: Code 128 barcodes, QR codes, labels, name badges, "
     "certificates (A4 at 300dpi)",
+    "maths": "exact maths, unit conversion and statistics: symbolic algebra/calculus with sympy, "
+    "units with pint, and stdlib/numpy statistics",
     "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
 }
 DATA_EXTS = {
@@ -124,6 +126,10 @@ def _group_tools(group: str) -> list:
         from .printables import tool_def as printables_tool
 
         return [printables_tool()]
+    if group == "maths":
+        from .maths import tool_def as maths_tool
+
+        return [maths_tool()]
     if group == "containers":
         from .tools import container_tool
 

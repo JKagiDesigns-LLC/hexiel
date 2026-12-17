@@ -1638,6 +1638,61 @@ def make_app(session: Session, driver=None) -> web.Application:
             }
         )
 
+    async def api_usage(request):
+        """Live statistics for the phone's pull-down panel: every budgeted account's balance
+        and cap, the accounts hexiel is currently skipping, and this session's context use."""
+        from . import availability
+        from . import spend as spend_mod
+
+        accounts = []
+        try:
+            for r in spend_mod.snapshot(session.settings):
+                accounts.append(
+                    {
+                        "account": r["account"],
+                        "usd": round(r["usd"], 2),
+                        "limit": round(r["limit"], 2),
+                        "pct": r["pct"],
+                        "left": None if r.get("left") is None else round(r["left"], 2),
+                        "label": spend_mod.budget_label(r),
+                        "estimate": r["source"] != "provider",
+                        "renews": r["renews"].isoformat() if r.get("renews") else "",
+                        "today": round(r["today"], 2),
+                        "runway": spend_mod.runway(r),
+                    }
+                )
+        except Exception:  # noqa: BLE001 - a broken spend meter must not blank the panel
+            pass
+        skipped = []
+        try:
+            for key, e in sorted(availability.entries().items()):
+                skipped.append(
+                    {
+                        "account": (
+                            key.removeprefix("profile:") if key.startswith("profile:") else key
+                        ),
+                        "kind": e.get("kind", ""),
+                        "reason": str(e.get("reason", ""))[:160],
+                        "until": e.get("until", 0),
+                    }
+                )
+        except Exception:  # noqa: BLE001 - same
+            pass
+        state = status_state(session)
+        return _json_response(
+            {
+                "accounts": accounts,
+                "skipped": skipped,
+                "session": {
+                    "model": state["model"],
+                    "model_id": state["model_id"],
+                    "context": state["context"],
+                    "busy": state["busy"],
+                },
+                "now": state["now"],
+            }
+        )
+
     catalog: dict[str, object] = {}  # id -> Found, from the latest live discovery
 
     async def api_models_live(request):
@@ -1951,6 +2006,7 @@ def make_app(session: Session, driver=None) -> web.Application:
     app.router.add_get("/api/prompt", api_prompt_get)
     app.router.add_post("/api/prompt", api_prompt_set)
     app.router.add_get("/api/stats", api_stats)
+    app.router.add_get("/api/usage", api_usage)
 
     async def api_doctor(request):
         """The health report as data (the Health page); the probes run off the event loop."""

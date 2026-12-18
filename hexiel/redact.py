@@ -1,16 +1,19 @@
-"""Keep credentials out of the model's context.
+"""Mask credentials in what a person reads — never in what the model reads.
 
-Everything a model reads — user messages, tool output — is scanned for credential-shaped values
-before it is stored in the chat and sent to a provider. The chat (and every provider, including
-free/zero-retention-tier ones) sees `<redacted>`; only the value is gone, so the surrounding
-command or log stays readable and the model keeps working around it.
+The model is hexiel's hands: it must see real values to read a .env, pass a password to sudo or
+use a token. So the chat is stored and sent whole, and masking happens only at the *display* layer:
+the terminal view, the web UI, an exported /share transcript, and the reporter's outbound error
+reports (a different, stricter pass — those leave the machine).
 
-This is about what the AI sees, not about encryption: secrets still exist in files, command
-output and process lists. Redaction rides along with good practice (secret managers,
-.env in .gitignore) — it does not replace it.
+`for_display()` is that display mask; setting it to "off" turns masking off entirely.
+The write guard (placeholder_refusal) still refuses a call that would put a literal placeholder on
+disk, so a model that echoes one cannot corrupt a file.
 
-Deliberately NARROW so redaction never makes code unreadable: e-mails, LAN IPs and long base64
-blobs are NOT redacted here (reporter.redact adds those, but for error reports that leave the
+This is about what is *shown*, not encryption: secrets still exist in files, command output and
+process lists. It rides along with good practice (secret managers, .env in .gitignore).
+
+Deliberately NARROW so masking never makes code unreadable: e-mails, LAN IPs and long base64
+blobs are NOT masked here (reporter.redact adds those, but for error reports that leave the
 machine — a different threat, and those rules would mangle normal code).
 """
 
@@ -153,6 +156,19 @@ def scrub(text: str) -> str:
     for pw in (_PW_LONG_FLAG, _PW_SHORT_FLAG, _PW_OPENSSL_K, _PW_SHORT_ATTACHED, _PW_CURL):
         text = pw.sub(_pw_sub, text)
     return _NAME_VALUE.sub(_name_sub, text)
+
+
+def for_display(text: str, settings=None) -> str:
+    """Mask credential values for the *person* reading the chat — not for the model.
+
+    The model must see real values (read a .env, pass a password to sudo), so the chat is stored
+    and sent whole; only the transcript the person looks at is masked, here and in an exported
+    share. Setting it to "off" turns masking off entirely."""
+    if not text or not isinstance(text, str):
+        return text or ""
+    if settings is not None and getattr(settings, "redact_secrets", "full") == "off":
+        return text
+    return scrub(text)
 
 
 # ---------------------------------------------------------------- write guard

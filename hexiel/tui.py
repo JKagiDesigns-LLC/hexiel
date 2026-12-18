@@ -2352,6 +2352,11 @@ class HexielTUI(App):
                 child.remove()
                 break
         pending: dict[str, ToolLine] = {}
+        from . import redact as redact_mod
+
+        def mask(text: str) -> str:
+            return redact_mod.for_display(text, self.session.settings)
+
         for msg in self.session.messages:
             role = msg["role"]
             if role == "user":
@@ -2362,7 +2367,7 @@ class HexielTUI(App):
                     )
                 elif strip_env_note(body).strip():
                     self.add_user_msg(
-                        strip_env_note(body).removeprefix(STEERING_NOTE)[:2000],
+                        mask(strip_env_note(body).removeprefix(STEERING_NOTE)[:2000]),
                         stamp(msg.get("ts")),
                     )  # env note + steering marker are bookkeeping, not the user's words
             elif role == "assistant":
@@ -2372,11 +2377,11 @@ class HexielTUI(App):
                 )  # chats saved before leaked calls were filtered
                 if text.strip():
                     chat.mount(ResponseHeader(stamp(msg.get("ts"))))
-                    chat.mount(Markdown(text, classes="assistant-msg"))
+                    chat.mount(Markdown(mask(text), classes="assistant-msg"))
                 for call in msg.get("tool_calls") or []:
                     wid = ToolLine(classes="tool")
                     pending[call["id"]] = wid
-                    wid.running(call_short(call))
+                    wid.running(mask(call_short(call)))
                     chat.mount(wid)
             elif role == "graphic":
                 card = msg.get("graphics") or {}
@@ -2403,8 +2408,8 @@ class HexielTUI(App):
                         {},
                     )
                     wid.complete(
-                        call_short(call),
-                        msg.get("content", ""),
+                        mask(call_short(call)),
+                        mask(msg.get("content", "")),
                         bool(msg.get("is_error")),
                         0.0,
                     )
@@ -3801,7 +3806,9 @@ class HexielTUI(App):
             # tool calls — chronological order instead of one growing blob on top
             self.finalize_stream(placeholder=False)
             call = payload[0]
-            short = call_short(call)
+            from . import redact as redact_mod
+
+            short = redact_mod.for_display(call_short(call), self.session.settings)
             wid = ToolLine(classes="tool")
             self._tool_widgets[call["id"]] = wid
             wid.running(short)
@@ -3810,8 +3817,11 @@ class HexielTUI(App):
             call, text, is_error = payload[0], payload[1], payload[2]
             elapsed = payload[3] if len(payload) > 3 else 0.0
             wid = self._tool_widgets.pop(call["id"], None)
+            from . import redact as redact_mod
+
+            shown = redact_mod.for_display(text, self.session.settings)
             if wid:
-                wid.complete(call_short(call), text, is_error, elapsed, call)
+                wid.complete(redact_mod.for_display(call_short(call), self.session.settings), shown, is_error, elapsed, call)
             made = self.__dict__.setdefault("_outputs", {}).pop(call.get("id", ""), [])
             if call.get("name") == "view_image" and not is_error:
                 from . import media
@@ -3905,7 +3915,9 @@ class HexielTUI(App):
 
     def _display_text(self) -> str:
         """What the live Markdown shows right now: everything while short, tail + note when long."""
-        text = self._stream_text
+        from . import redact as redact_mod
+
+        text = redact_mod.for_display(self._stream_text, self.session.settings)
         if len(text) <= self.LIVE_STREAM_CHARS:
             return text
         return (
@@ -3927,7 +3939,9 @@ class HexielTUI(App):
         self._paint_stream()
         header = self._stream_header
         if self._stream_wid is not None:
-            wid, text = self._stream_wid, self._stream_text
+            from . import redact as redact_mod
+
+            wid, text = self._stream_wid, redact_mod.for_display(self._stream_text, self.session.settings)
             if not text:
                 if placeholder:
                     text = "*(empty response)*"

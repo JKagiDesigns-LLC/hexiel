@@ -147,9 +147,8 @@ def startup(session, resumed: dict | None) -> None:
         saved = resumed.get("system_prompt") or ""
         if isinstance(saved, str) and saved.strip():
             text, source = saved, "session"
-            if getattr(session.settings, "redact_secrets", "full") != "off":
-                from . import redact
-                text = redact.scrub(text)      # tape over a secret typed before redaction existed
+            # the prompt is sent to the model whole (see session/redact): real values stay;
+            # the views mask them when a person reads the chat.
     if text is None:
         for scope, path in (("directory", dir_path(session.cwd)), ("global", global_path())):
             found = _read_file(path)

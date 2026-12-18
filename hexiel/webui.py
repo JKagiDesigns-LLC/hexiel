@@ -458,6 +458,8 @@ class WebState:
     # -- session event fan-out
 
     def on_event(self, event, *payload, **_kw) -> None:
+        from . import redact as redact_mod
+
         if event == "text":
             self.broadcast({"t": "text", "delta": payload[0]})
         elif event == "thinking":
@@ -527,7 +529,9 @@ class WebState:
                 }
             )
         elif event == "tool_call":
-            self.broadcast({"t": "tool", **short_call(payload[0])})
+            summary = short_call(payload[0])
+            summary["short"] = redact_mod.for_display(summary.get("short", ""), self.session.settings)
+            self.broadcast({"t": "tool", **summary})
         elif event == "outputs":
             self.__dict__.setdefault("_outputs", {})[payload[0].get("id", "")] = list(
                 payload[1]
@@ -540,7 +544,7 @@ class WebState:
                 "id": call.get("id", ""),
                 "ok": not is_error,
                 "elapsed": round(elapsed, 1),
-                "preview": _shorten(text),
+                "preview": redact_mod.for_display(_shorten(text), self.session.settings),
             }
             if not is_error:
                 try:
@@ -552,7 +556,7 @@ class WebState:
                         else highlight.preview(call, text, "html", 40)
                     )
                     if coloured:
-                        done["html"] = "\n".join(coloured)
+                        done["html"] = redact_mod.for_display("\n".join(coloured), self.session.settings)
                 except Exception:  # noqa: BLE001 - colour is a nicety
                     pass
             made = self.__dict__.setdefault("_outputs", {}).pop(call.get("id", ""), [])
@@ -684,6 +688,11 @@ class WebState:
         return str(raw if raw.is_absolute() else Path(self.session.cwd) / raw)
 
     def render_history(self, messages: list[dict] | None = None) -> list[dict]:
+        from . import redact as redact_mod
+
+        def mask(text: str) -> str:
+            return redact_mod.for_display(text, self.session.settings)
+
         items: list[dict] = []
         pending: dict[str, dict] = {}
         for msg in self.session.messages if messages is None else messages:
@@ -697,7 +706,7 @@ class WebState:
                 elif strip_env_note(body).strip():
                     item = {
                         "t": "user",
-                        "text": strip_env_note(body).removeprefix(STEERING_NOTE),
+                        "text": mask(strip_env_note(body).removeprefix(STEERING_NOTE)),
                     }  # env note + steering marker are bookkeeping, not the user's words
                     shown = media_items(
                         a.get("path", "") for a in msg.get("attachments", [])
@@ -711,12 +720,14 @@ class WebState:
                     msg.get("content", "")
                 )  # chats saved before leaked calls were filtered
                 if text.strip():
-                    items.append({"t": "assistant", "text": text})
+                    items.append({"t": "assistant", "text": mask(text)})
                 for call in msg.get("tool_calls") or []:
+                    summary = short_call(call)
+                    summary["short"] = mask(summary.get("short", ""))
                     pending[call["id"]] = {
                         "id": call["id"],
                         "t": "tool",
-                        **short_call(call),
+                        **summary,
                         "path": self._media_path(call),
                         "_call": call,
                     }
@@ -728,7 +739,7 @@ class WebState:
                 entry = pending.get(msg.get("tool_call_id", ""))
                 if entry is not None:
                     entry["ok"] = not msg.get("is_error")
-                    entry["preview"] = _shorten(msg.get("content", ""))
+                    entry["preview"] = mask(_shorten(msg.get("content", "")))
                     if entry["ok"]:
                         try:
                             from . import highlight
@@ -737,7 +748,7 @@ class WebState:
                                 entry["_call"], msg.get("content", ""), "html", 40
                             )
                             if coloured:
-                                entry["html"] = "\n".join(coloured)
+                                entry["html"] = mask("\n".join(coloured))
                         except Exception:  # noqa: BLE001 - colour is a nicety
                             pass
                     if entry["name"] == "view_image" and not msg.get("is_error"):

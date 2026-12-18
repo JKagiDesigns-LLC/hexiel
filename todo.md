@@ -29,6 +29,10 @@ lands, and is documented on hexiel.tech the same day so the site never goes stal
       read as its declared type is answered as the model's mistake with a retry, never an incident (1.12.4).
 - [x] OCR card: tesseract TSV is external output — a row with an empty or non-numeric column raised
       ValueError and lost the whole image card; the row is now skipped and the rest kept (1.12.5).
+- [x] `redact_secrets` masks only what the person sees (chat view, web UI, /share), not what the model
+      reads: the model keeps real values so it can read a .env or pass a password to sudo. The old
+      behaviour scrubbed tool output and typed text out of the model's context, which broke exactly
+      those tasks (1.12.6).
 
 ## Release 1.11.0 — persistent environments (`henv`)
 - [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,

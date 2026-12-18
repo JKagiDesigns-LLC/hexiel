@@ -162,19 +162,8 @@ def build_session(cwd: str, model_name: str | None, resumed: dict | None = None,
     if resumed:
         session.id = resumed["id"]
         session.messages = resumed.get("messages", [])
-        from . import redact
-        if getattr(settings, "redact_secrets", "full") != "off":
-            # sessions saved before scrubbing existed still hold secrets in old messages: clean them
-            # once as they load (idempotent — already-scrubbed text comes back unchanged)
-            for m in session.messages:
-                if isinstance(m.get("content"), str):
-                    m["content"] = redact.scrub(m["content"])
-                for block_kind in ("tool_calls",):
-                    for c in m.get(block_kind) or []:
-                        if isinstance(c.get("arguments"), dict):
-                            for k, v in c["arguments"].items():
-                                if isinstance(v, str):
-                                    c["arguments"][k] = redact.scrub(v)
+        # A resumed chat is sent to the model whole: real values (a secret it once read) come back
+        # so it can keep using them. The views mask them on display, and share masks the export.
         session.timers = [t for t in resumed.get("timers", []) if isinstance(t, dict) and "ends" in t]
         settings_edit.restore_auto_mode(session, resumed)
     if readonly_only:                             # late appends (toolsets, consult) are filtered too

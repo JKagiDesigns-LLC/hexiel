@@ -850,10 +850,9 @@ class Session:
         if not items:
             return
         for text in items:
-            from . import redact as redact_mod
-            shown = redact_mod.scrub(text) if getattr(self.settings, "redact_secrets", "full") != "off" else text
-            self.messages.append({"role": "user", "content": STEERING_NOTE + shown})
-            consult.note_user_message(self, shown)
+            # real text to the model (see _turn_body); the views mask it when they render
+            self.messages.append({"role": "user", "content": STEERING_NOTE + text})
+            consult.note_user_message(self, text)
         self.on_event("note", "↳ hexiel read your new message" if len(items) == 1
                       else f"↳ hexiel read your {len(items)} new messages")
         self.save()
@@ -1084,9 +1083,10 @@ class Session:
             user_text, filter_notes = apply_inlet(self.plugins, user_text)
             for note in filter_notes:
                 self.on_event("note", f"⚠ {note}")
-        from . import redact as redact_mod
-        scrub_on = getattr(self.settings, "redact_secrets", "full") != "off"
-        user_shown = redact_mod.scrub(user_text) if scrub_on else user_text
+        # The model reads what was typed, real values included (a password it must pass to sudo).
+        # `user_shown` is therefore the raw text; masking happens only where the person sees it, in
+        # the views (tui/webui render_history) and in an exported transcript (share).
+        user_shown = user_text
         self._turn_request = user_shown           # what consulting the strong model is told the user asked for
         if not self.internal and hasattr(self, "loaded_toolsets"):
             from . import toolsets                 # "make me a logo": the image tools are there before the model answers
@@ -1146,8 +1146,8 @@ class Session:
                 return
             if out.code == 0 and out.stdout:
                 entry["content"] += f"\n\n[hook context]\n{out.stdout[:4000]}"
-        if scrub_on:
-            entry["content"] = redact_mod.scrub(entry["content"])   # the model never reads the raw text
+        # The model reads the message as typed (a value it needs, like a password for sudo, stays).
+        # The views mask it when they render; the stored/transmitted message is real.
         # empty assistant replies teach the model to keep answering with nothing
         self.messages = [m for m in self.messages if not _is_empty_reply(m)]
         self.messages.append(entry)
@@ -1970,9 +1970,8 @@ class Session:
                                     images=result.images, is_error=result.is_error,
                                     outputs=getattr(result, "outputs", []))
         from . import digest
-        from . import redact as redact_mod
-        if getattr(self.settings, "redact_secrets", "full") != "off":
-            result.text = redact_mod.scrub(result.text)   # secrets never reach a model, not even the digest tool's
+        # Tool output is the model's working material — it must see real values (read a .env, use a
+        # password). Secrets are masked only where the person sees them (the views), never here.
         shown = digest.maybe_digest(self, call, result)           # a tool's own model may condense a big output
         consult.record_result(self, call, bool(result.is_error), result.text)
         if not tool.readonly:

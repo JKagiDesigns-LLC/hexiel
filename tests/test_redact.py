@@ -1,5 +1,7 @@
-"""redact_secrets = "full": credentials in tool output and typed text are replaced with `<redacted>`
-before they are stored in the chat — so the model, whatever provider serves it, never sees them."""
+"""redact_secrets = "full": credentials are masked in what a person is *shown* — the chat view, the
+web UI and an exported /share — while the model still reads the real values, so it can read a .env
+or pass a password to sudo. `for_display` is that mask; `scrub` is its worker (and the reporter's
+stricter pass for reports that leave the machine)."""
 
 import sys
 from pathlib import Path
@@ -67,7 +69,18 @@ for text in KEEP:
 assert redact.scrub("") == "" and redact.scrub(None) == ""
 
 
-# --- end to end: a tool's output (and a typed message) land redacted in the history
+# --- the display mask: for_display hides values for the person, scrub does the work
+
+assert redact.for_display("DB_PASSWORD=hunter2-prettily-long").count(redact.REDACTED) == 1
+assert "hunter2" not in redact.for_display("DB_PASSWORD=hunter2-prettily-long")
+# the setting off: nothing is masked, even for display
+assert redact.for_display(
+    "DB_PASSWORD=hunter2-prettily-long", Settings(redact_secrets="off")  # pragma: allowlist secret
+) == "DB_PASSWORD=hunter2-prettily-long"
+assert redact.for_display("", None) == "" and redact.for_display(None) == ""
+
+
+# --- end to end: real values reach the model, the person's view is masked
 
 def session(tmp_path):
     tools = [t for t in build_tools(Toolchain()) if t.name == "bash"]
@@ -77,15 +90,22 @@ def session(tmp_path):
     return s
 
 
-def test_tool_output_is_redacted_before_history(tmp_path):
+def test_tool_output_keeps_real_values_for_the_model(tmp_path):
+    """The model must see real values so it can use them (read a .env, pass a password). Only the
+    person's view is masked — see the companion display test below."""
     s = session(tmp_path)
     secret_file = tmp_path / "secrets.env"
     secret_file.write_text("GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUV\nexport ASC_KEY_ID=474VP8LBXS\n")
     s._execute_tool({"id": "c1", "name": "bash", "arguments": {"command": f"cat {secret_file}"}})
     stored = next(m for m in s.messages if m.get("role") == "tool")
-    assert "ghp_" not in stored["content"] and "474VP8LBXS" not in stored["content"]
-    assert "GITHUB_TOKEN=" in stored["content"] and "ASC_KEY_ID=" in stored["content"]
-    assert stored["content"].count(redact.REDACTED) >= 2  # both values gone, both lines still readable
+    assert "ghp_ABCDEFGHIJKLMNOPQRSTUV" in stored["content"]  # the model can read and use it
+    assert "474VP8LBXS" in stored["content"]
+    assert redact.REDACTED not in stored["content"]           # nothing was scrubbed for the model
+    # what the person is shown is masked
+    shown = redact.for_display(stored["content"], s.settings)
+    assert "ghp_" not in shown and "474VP8LBXS" not in shown
+    assert "GITHUB_TOKEN=" in shown and "ASC_KEY_ID=" in shown
+    assert shown.count(redact.REDACTED) >= 2
 
 
 def test_tool_output_keeps_ordinary_content(tmp_path):
@@ -95,7 +115,8 @@ def test_tool_output_keeps_ordinary_content(tmp_path):
     assert "max_tokens: 4096" in stored["content"]
 
 
-def test_user_paste_is_redacted_before_history(tmp_path, monkeypatch):
+def test_user_paste_keeps_real_values_for_the_model(tmp_path, monkeypatch):
+    """A typed secret stays for the model (it may be a password for sudo) but is masked in the view."""
     s = session(tmp_path)
 
     class P:  # a stub provider that answers "ok" without a network call
@@ -112,5 +133,6 @@ def test_user_paste_is_redacted_before_history(tmp_path, monkeypatch):
     finally:
         s.internal = internal_backup
     stored = next(m for m in s.messages if m.get("role") == "user")
-    assert "hunter2" not in stored["content"]
-    assert "<redacted>" in stored["content"]
+    assert "hunter2-prettily-long" in stored["content"]       # the model reads the real value
+    assert redact.REDACTED not in stored["content"]
+    assert "hunter2" not in redact.for_display(stored["content"], s.settings)  # but the view hides it

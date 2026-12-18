@@ -108,7 +108,7 @@ searxng_url = ""            # e.g. http://localhost:8888 when search_backend = "
 # image op=design (best of 4, judged): [tool_models] image_prompt = a fast text model, image_judge = a vision model;
 # [image_routes] picks the model per kind: logo = "…" (any provider) or [image_routes.deepinfra] logo = "…";
 # also candidates = 4, threshold = 7.0 (a lower best score gets one refinement round)
-# redact_secrets = "full"       # hide credentials (API keys, tokens, passwords) from the AI: scrubbed out of tool output and typed text before it reaches any model | "off" = send everything as-is
+# redact_secrets = "full"       # mask credentials (API keys, tokens, passwords) in what YOU see — the chat view, the web UI and an exported /share — while the model still reads the real values (so it can read a .env or pass a password to sudo) | "off" = show everything as-is
 # Persistent environments (the henv tool: Linux containers and Windows 11 VMs via dockur/windows).
 # henv_idle_minutes = 30       # auto-stop running envs idle this long; 0 disables (pinned/busy/connected skipped)
 # henv_remote_host = ""        # SSH host (Linux + Docker + /dev/kvm) for Windows VMs from macOS or hosts without KVM, e.g. "josh@build-linux"
@@ -276,7 +276,7 @@ class Settings:
     consult_mode: str = "auto"        # ask the planner model for advice: "auto" (the model may ask, and hexiel asks when it is stuck) | "tool" (only when the model asks) | "off"
     error_reports: str = "account"    # send hexiel's own errors to remote.hexiel.tech for tracking: "account" (when signed in to Hexiel Remote) | "all" (also anonymously, to the public queue) | "off"
     remote_control: str = "off"       # "auto": every open window connects to Hexiel Remote by itself (when signed in) | "off": only where you type /remote-control
-    redact_secrets: str = "full"      # scrub credentials out of everything the AI reads: "full" (tool output AND typed text) | "off"
+    redact_secrets: str = "full"      # mask credentials in what the person sees (chat view, /share), not in what the model reads: "full" | "off"
     cloud_fallback_profile: str = ""  # cloud tasks only (plans, advice, compaction summaries): used when the cloud model fails or is limited
     tool_models: dict = field(default_factory=dict)   # [tool_models]: tool -> profile that condenses its big output (see digest.py)
     digest_min_chars: int = 3000      # tool output shorter than this is never condensed by a tool model

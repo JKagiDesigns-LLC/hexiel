@@ -47,14 +47,17 @@ def test_session_scope_keeps_the_edit_with_the_saved_chat(tmp_path):
     resumed = session(tmp_path)
     prompt_edit.startup(resumed, payload)
     assert resumed.system_prompt == "MY-PROMPT" and resumed.prompt_override == "session"
-    # a secret typed into the prompt before redaction existed is cleaned once on load
+    # a secret typed into the prompt stays for the model (the prompt is sent to it whole); only the
+    # person's view masks it
     s2 = session(tmp_path)
     payload2 = saved_payload(s2)
     prompt_edit.save(s2, "GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUV", "session")
     payload2["system_prompt"] = "GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUV"
     resumed2 = session(tmp_path)
     prompt_edit.startup(resumed2, payload2)
-    assert "ghp_ABCDEFGHIJKLMNOPQRSTUV" not in resumed2.system_prompt
+    assert "ghp_ABCDEFGHIJKLMNOPQRSTUV" in resumed2.system_prompt
+    from hexiel import redact
+    assert "ghp_ABCDEFGHIJKLMNOPQRSTUV" not in redact.for_display(resumed2.system_prompt, resumed2.settings)
 
 
 def test_directory_scope_writes_repo_file_and_startup_applies_it(tmp_path):

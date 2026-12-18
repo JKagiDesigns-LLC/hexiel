@@ -117,11 +117,11 @@ FIELDS = [
      "help": "auto = every open hexiel window connects to remote.hexiel.tech by itself (once this machine is signed in), "
              "so your phone and browser can pick any of them; off = only a window where you type /remote-control. "
              "`/remote-control off` still turns one window off"},
-    {"key": "settings.redact_secrets", "label": "Hide secrets from the AI", "kind": "choice",
+    {"key": "settings.redact_secrets", "label": "Hide secrets in the chat", "kind": "choice",
      "options": ["full", "off"],
-     "help": "credentials (API keys, tokens, passwords) in tool output and typed text are replaced with <redacted> "
-             "before any model sees them, so they are not stored in the model's context or sent to cloud providers; "
-             "off = send everything as-is"},
+     "help": "credentials (API keys, tokens, passwords) are shown as <redacted> in what YOU see — the chat "
+             "view, the web UI and an exported /share — while the model still reads the real values, so it can "
+             "read a .env or pass a password to a command; off = show everything as-is"},
     {"key": "settings.auto_commit", "label": "Git auto-commit", "kind": "bool",
      "options": [False, True], "help": "commit the files hexiel changed after each finished turn"},
     {"key": "settings.notify", "label": "Notifications", "kind": "bool",

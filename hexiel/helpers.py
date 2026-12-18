@@ -22,6 +22,38 @@ class HelperError(ValueError):
     pass
 
 
+def as_bool(value, default: bool = False) -> bool:
+    """A boolean tool argument, read strictly.
+
+    Models often send a string or a number where a boolean is wanted — `"false"`, `0`, `"no"`. Read
+    with `bool()` those mislead: `bool("false")` is True, and `bool(0)` is False, so the same spelling
+    can mean opposite things in different call sites. Here only a real bool passes through, the common
+    true/false spellings a model emits are mapped explicitly, and an empty/absent value takes
+    `default`. Anything unrecognised raises `ValueError` so a caller that must not guess (a write or a
+    delete) can refuse instead of silently doing the wrong thing."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "y", "on"):
+        return True
+    if text in ("0", "false", "no", "n", "off"):
+        return False
+    raise HelperError(f"expected true or false, got {value!r}")
+
+
+def as_bool_flag(value, default: bool = False) -> bool:
+    """`as_bool` for a convenience flag whose bad value is safer to default than to reject: an
+    unrecognised spelling takes `default` (chosen to be the non-destructive option) instead of raising."""
+    try:
+        return as_bool(value, default=default)
+    except HelperError:
+        return default
+
+
 # ---------------------------------------------------------------- arithmetic
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,

@@ -364,6 +364,26 @@ def test_read_only_false_runs_a_write_but_asks_first(tmp_path, drivers):
     assert drivers["psycopg"].conn.commits == 0  # approved, still never committed
 
 
+def test_the_write_gate_and_the_approval_agree_for_any_read_only_spelling(drivers):
+    """bool(0) is False, so read_only=0 allowed a write while the approval hook (which checked
+    `is not False`) asked nothing — an unapproved write. Every spelling must agree, and an
+    unreadable flag must stay read-only."""
+    write = {"dsn": PG_DSN, "action": "query", "sql": "DELETE FROM contacts"}
+    for value, allowed in [
+        (False, True), ("false", True), (0, True), ("0", True), ("no", True),
+        (True, False), ("true", False), (1, False), (None, False), ("maybe", False),
+    ]:
+        args = {**write, "read_only": value}
+        asks = bool(D._sql_asks_before_writing(args, None))
+        assert D._sql_read_only(args) is not allowed, (value, D._sql_read_only(args))
+        assert asks is allowed, f"read_only={value!r}: approval {asks} must match allowed {allowed}"
+
+    # and a write with the unreadable/absent flag never reaches the server
+    for value in (None, "maybe"):
+        D._sql({**write, "read_only": value}, None)
+    assert drivers["psycopg"].sql == []
+
+
 def test_a_mysql_session_asks_the_server_for_read_only(drivers):
     _fake_sql(MY_DSN, "SELECT 1")
     assert drivers["pymysql"].sql[0] == "SET SESSION TRANSACTION READ ONLY"

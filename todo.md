@@ -17,6 +17,12 @@ lands, and is documented on hexiel.tech the same day so the site never goes stal
 - [x] `henv`: every call runs auto-stop first, which could stop the very environment the call targets
       (`henv exec name=X` then failed "is stopped — start it first"); the named environment is now
       exempt from that pre-action auto-stop (1.12.2).
+- [x] Boolean tool arguments read strictly, everywhere (`helpers.as_bool`/`as_bool_flag`): `bool("false")`
+      is True, so a string/number where a boolean was wanted flipped the meaning. Fixed `sql` read_only
+      (an unapproved write was possible via `read_only=0`/missing), `protect` delete_source (deleted the
+      original), `serve` lan (bound 0.0.0.0 with no auth), image edit/convert `strip`, design `raw` and
+      `refine`, office merge `pdf`, todo `all`, edit `replace_all`, grep `ignore_case`, shell
+      `run_in_background` (1.12.3).
 
 ## Release 1.11.0 — persistent environments (`henv`)
 - [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,

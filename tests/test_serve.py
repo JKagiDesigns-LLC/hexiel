@@ -168,3 +168,10 @@ def test_the_lan_bind_is_opt_in_only(ctx):
     loopback = serve.run({"op": "start", "path": ctx.cwd}, ctx)
     assert "127.0.0.1" in loopback.text and "0.0.0.0" not in loopback.text
     assert "this machine only" in loopback.text
+
+
+def test_lan_false_as_a_string_does_not_expose_the_folder(ctx):
+    """bool("false") is True: a model sending lan="false" must not bind 0.0.0.0."""
+    started = serve.run({"op": "start", "path": ctx.cwd, "lan": "false"}, ctx)
+    assert "0.0.0.0" not in started.text, "a string 'false' means loopback only"
+    assert "127.0.0.1" in started.text

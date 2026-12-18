@@ -173,6 +173,8 @@ def price(model: str, provider: str) -> float:
 
 def plan(args: dict, settings=None, cwd: str = "") -> dict:
     """Everything decided before any money is spent: kind, provider, model, n, aspect, estimate. Never calls a model."""
+    from .helpers import as_bool, as_bool_flag, HelperError
+
     brief = str(args.get("prompt") or args.get("brief") or "").strip()
     if not brief:
         raise DesignError("design needs a prompt: the brief in plain words (e.g. 'a logo for my app called Lumo')")
@@ -196,7 +198,10 @@ def plan(args: dict, settings=None, cwd: str = "") -> dict:
         width, height = it.preset_size(preset)
     if not aspect and not (width and height):
         aspect = detect_aspect(brief, kind)
-    refine = args.get("refine", True) is not False and n > 1
+    try:
+        refine = as_bool(args.get("refine"), default=True) and n > 1
+    except HelperError:
+        refine = n > 1
     transparent = kind == "logo" and str(args.get("background") or "transparent").lower() == "transparent"
     each = price(model, provider)
     remover = ""
@@ -208,7 +213,7 @@ def plan(args: dict, settings=None, cwd: str = "") -> dict:
         est += JUDGE_COST * (2 if refine else 1)
     return {"brief": brief, "kind": kind, "provider": provider, "model": model, "n": n, "text": text,
             "aspect": aspect, "width": int(width) if width else None, "height": int(height) if height else None,
-            "refine": refine, "raw": bool(args.get("raw")), "transparent": transparent, "remover": remover,
+            "refine": refine, "raw": as_bool_flag(args.get("raw"), default=False), "transparent": transparent, "remover": remover,
             "refs": refs, "each": each, "estimate": round(est, 3), "judged": judged,
             "threshold": _route_setting(settings, "threshold", THRESHOLD)}
 

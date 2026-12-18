@@ -701,6 +701,8 @@ def _run_shell(
 ) -> ToolResult:
     """Shared shell runner (bash / powershell): same timeout, head+tail capping,
     and error shape for every platform."""
+    from .helpers import as_bool_flag
+
     cmd = args.get("command", "").strip()
     if not cmd:
         return text_result("error: command is required", True)
@@ -721,7 +723,7 @@ def _run_shell(
         if framework
         else tool_timeout(args.get("timeout"), 120, SHELL_TIMEOUT_CAP)
     )
-    if bool(args.get("run_in_background")):
+    if as_bool_flag(args.get("run_in_background"), default=False):
         task = _new_task(
             argv, f"{shell_label}: {cmd}", ctx.cwd, track=framework, cmd=cmd, wake=True
         )
@@ -1395,6 +1397,8 @@ def post_edit_note(path: Path, ctx: ToolContext) -> str:
 
 
 def _edit(args: dict, ctx: ToolContext) -> ToolResult:
+    from .helpers import as_bool_flag
+
     path = _resolve_path(args["path"], ctx)
     if not path.exists():
         return text_result("error: file not found", True)
@@ -1445,14 +1449,14 @@ def _edit(args: dict, ctx: ToolContext) -> ToolResult:
         how = "whitespace-equivalent match"
     else:
         count = text.count(old)
-        if count > 1 and not bool(args.get("replace_all")):
+        if count > 1 and not as_bool_flag(args.get("replace_all"), default=False):
             return text_result(
                 f"error: old_string occurs {count} times; make it unique or pass replace_all=true",
                 True,
             )
         text = (
             text.replace(old, new)
-            if bool(args.get("replace_all"))
+            if as_bool_flag(args.get("replace_all"), default=False)
             else text.replace(old, new, 1)
         )
     try:
@@ -1514,10 +1518,12 @@ _SKIP_DIRS = {
 
 
 def _grep(args: dict, ctx: ToolContext) -> ToolResult:
+    from .helpers import as_bool_flag
+
     pattern = args["pattern"]
     base = _resolve_path(os.path.expanduser(args.get("path") or ctx.cwd), ctx)
     file_glob = args.get("glob", "")
-    ignore_case = bool(args.get("ignore_case"))
+    ignore_case = as_bool_flag(args.get("ignore_case"), default=False)
     try:
         rx = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     except re.error as exc:

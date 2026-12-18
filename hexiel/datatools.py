@@ -1048,13 +1048,24 @@ class _SqliteCursor(_DbapiCursor):
 
 
 def _sql_read_only(args: dict) -> bool:
-    return bool(args.get("read_only", True))
+    """True (read-only, the safe default) unless the caller clearly asked for writes.
+
+    read_only is a boolean the model may send as "false"/0/"no"; reading it with bool() made
+    bool("false") True (a write request silently downgraded) and bool(0) False (writes allowed), and
+    the approval hook disagreed. Both now go through the same strict reader; anything unrecognised
+    stays read-only."""
+    from .helpers import HelperError, as_bool
+
+    try:
+        return as_bool(args.get("read_only"), default=True)
+    except HelperError:
+        return True
 
 
 def _sql_asks_before_writing(args: dict, ctx) -> str:
-    """Costly hook: passing read_only=false is the one way a statement can leave its read-only cage,
-    and the statement has to be one that can write, so an explicit false is what gets asked about."""
-    if args.get("action", "query") != "query" or args.get("read_only") is not False:
+    """Costly hook: leaving the read-only cage is what gets asked about, on exactly the condition the
+    tool acts on (see _sql_read_only), so the ask and the action can never disagree."""
+    if args.get("action", "query") != "query" or _sql_read_only(args):
         return ""
     if _is_read_statement(str(args.get("sql") or "")):
         return ""  # read_only=false on a SELECT costs nothing: not worth an approval

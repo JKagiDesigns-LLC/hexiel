@@ -210,16 +210,20 @@ def _resolve(ctx: ToolContext, raw: str) -> Path:
 
 
 def _op_encrypt(args: dict, ctx: ToolContext) -> ToolResult:
+    from .helpers import as_bool_flag
+
     path = _resolve(ctx, str(args.get("path") or ""))
     return text_result(
-        _encrypt(path, _password(args, True), bool(args.get("delete_source")))
+        _encrypt(path, _password(args, True), as_bool_flag(args.get("delete_source"), default=False))
     )
 
 
 def _op_decrypt(args: dict, ctx: ToolContext) -> ToolResult:
+    from .helpers import as_bool_flag
+
     path = _resolve(ctx, str(args.get("path") or ""))
     return text_result(
-        _decrypt(path, _password(args, False), bool(args.get("delete_source")))
+        _decrypt(path, _password(args, False), as_bool_flag(args.get("delete_source"), default=False))
     )
 
 

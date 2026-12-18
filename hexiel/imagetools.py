@@ -606,6 +606,8 @@ def info(args: dict, cwd: str) -> tuple[str, list]:
 
 
 def edit(args: dict, cwd: str) -> tuple[str, list]:
+    from .helpers import as_bool_flag
+
     path = _resolve(args.get("path"), cwd)
     img = _open(path)
     steps = args.get("steps") or []
@@ -617,7 +619,7 @@ def edit(args: dict, cwd: str) -> tuple[str, list]:
     for step in steps:
         img = _apply(img, step, cwd)
     out = _resolve(args["out"], cwd) if args.get("out") else _default_out(path, cwd, "-edited")
-    _save(img, out, args.get("quality"), bool(args.get("strip")), exif)
+    _save(img, out, args.get("quality"), as_bool_flag(args.get("strip"), default=False), exif)
     did = ", ".join(str((s.get("do") if isinstance(s, dict) else s)) for s in steps)
     return f"{did} → {_summary(out, img)}", [out]
 
@@ -771,12 +773,14 @@ def diff(args: dict, cwd: str) -> tuple[str, list]:
 
 
 def convert(args: dict, cwd: str) -> tuple[str, list]:
+    from .helpers import as_bool_flag
+
     files = _expand(args.get("paths") or args.get("path"), cwd)
     if not files:
         raise ImageError("convert needs path (or paths / a glob)")
     fmt = str(args.get("format") or "").lower().lstrip(".")
     max_kb = float(args.get("max_kb") or 0)
-    strip = bool(args.get("strip"))
+    strip = as_bool_flag(args.get("strip"), default=False)
     out_dir = _resolve(args["out"], cwd) if args.get("out") and len(files) > 1 else None
     done, lines = [], []
     for f in files:

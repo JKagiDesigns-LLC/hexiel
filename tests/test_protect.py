@@ -119,6 +119,21 @@ def test_delete_source_removes_the_input_only_after_writing_the_output(ctx, src)
     )
 
 
+def test_delete_source_false_as_a_string_keeps_the_original(ctx, src):
+    """bool("false") is True: a model sending delete_source="false" must not lose the source file."""
+    protect.run(
+        {
+            "op": "encrypt",
+            "path": str(src),
+            "password": "hunter2",
+            "delete_source": "false",
+        },
+        ctx,
+    )
+    assert src.exists(), "a string 'false' means keep the original"
+    assert src.with_name(src.name + ".enc").exists()
+
+
 def test_the_password_is_never_read_from_the_environment(ctx, src, monkeypatch):
     """A password in the environment is a password in every process listing and crash report."""
     monkeypatch.setenv("HEXIEL_PASSWORD", "from-the-environment")

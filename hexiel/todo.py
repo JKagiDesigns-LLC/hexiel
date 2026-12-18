@@ -268,12 +268,14 @@ def action_left_off(args: dict, cwd: str) -> str:
 
 
 def action_list(args: dict, cwd: str) -> str:
+    from .helpers import as_bool_flag
+
     title, left_off, items = read_todos(cwd)
     if not items:
         return "(no todo list; create one with the todo tool when a task is multi-step)"
     icon = {" ": " ", "~": "~", "x": "x"}
     lines = [f"todo — {title}" + (f" (left off: {left_off})" if left_off else "")]
-    show_all = bool(args.get("all"))
+    show_all = as_bool_flag(args.get("all"), default=False)
     done = [i for i in items if i.state == "x"]
     for item in items:
         if show_all or item.state != "x":

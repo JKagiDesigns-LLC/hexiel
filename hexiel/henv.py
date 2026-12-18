@@ -1318,24 +1318,18 @@ def _parse_timeout(args: dict, default: float) -> float:
 
 
 def _bool_arg(value, field_name: str, default: bool = False) -> bool:
-    """A boolean tool argument, read strictly.
+    """A boolean tool argument, read strictly (see helpers.as_bool).
 
     Models often send `"false"` (a string) for a boolean — and `bool("false")` is True, so a
     `destroy ... purge="false"` would delete the disk the caller asked to keep. Only a real bool is
     accepted; the common true/false spellings a model might emit are mapped explicitly, and anything
     else is refused rather than guessed at."""
-    if value is None or value == "":
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    text = str(value).strip().lower()
-    if text in ("1", "true", "yes", "y", "on"):
-        return True
-    if text in ("0", "false", "no", "n", "off"):
-        return False
-    raise HenvError(f"{field_name} must be true or false, got {value!r}")
+    from .helpers import HelperError, as_bool
+
+    try:
+        return as_bool(value, default=default)
+    except HelperError:
+        raise HenvError(f"{field_name} must be true or false, got {value!r}") from None
 
 
 def exec_env(meta: dict, args: dict, ctx, settings) -> str:

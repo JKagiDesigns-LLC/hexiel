@@ -1220,6 +1220,8 @@ def _merge_one(
 
 
 def _merge(path: Path, args: dict, ctx) -> ToolResult:
+    from .helpers import as_bool_flag
+
     """Template × rows → one document (or .eml draft) per row; `sheet` picks a worksheet."""
     rows_from = args.get("rows") or args.get("data_file")
     if not rows_from:
@@ -1241,7 +1243,7 @@ def _merge(path: Path, args: dict, ctx) -> ToolResult:
             if want
             else f"{i:03d}-{_safe(_cell(row[0]) or str(i))}"
         )
-        made.extend(_merge_one(path, outdir, values, slug, bool(args.get("pdf"))))
+        made.extend(_merge_one(path, outdir, values, slug, as_bool_flag(args.get("pdf"), default=False)))
     total = len(rows) - 1
     note = (
         f" (first {BULK} of {total} rows — rows are capped per call)"

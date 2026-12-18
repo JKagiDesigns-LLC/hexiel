@@ -174,14 +174,16 @@ def _op_start(args: dict, ctx: ToolContext) -> ToolResult:
                 is_error=True,
             )
 
-    lan = bool(args.get("lan", False))
+    from .helpers import as_bool_flag
+
+    lan = as_bool_flag(args.get("lan"), default=False)
     # 0.0.0.0 only when the caller opts in with lan=true, and the default is loopback - a local preview must
     # not be reachable from the network by accident. There is no auth on this server, so a LAN bind is a real
     # exposure and the tool result says so; SECRET_EXTS keeps the obvious key files out of it either way.
     # bandit B104: the all-interfaces bind is the feature lan=true asks for, never the default.
     host = "0.0.0.0" if lan else "127.0.0.1"  # nosec B104
     port = int(args.get("port") or _free_port())
-    spa = bool(args.get("spa", False))
+    spa = as_bool_flag(args.get("spa"), default=False)
 
     app = web.Application()
     app.router.add_get("/{tail:.*}", _make_handler(root, spa))

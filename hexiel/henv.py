@@ -1675,8 +1675,11 @@ def _has_connections(meta: dict) -> bool:
     return any(_port_has_connection(meta, p) for p in _meta_ports(meta))
 
 
-def autostop(now=None, settings=None) -> list[str]:
-    """Stop running envs idle longer than henv_idle_minutes; skips pinned, busy and connected ones."""
+def autostop(now=None, settings=None, exempt: str = "") -> list[str]:
+    """Stop running envs idle longer than henv_idle_minutes; skips pinned, busy and connected ones.
+
+    `exempt` names one environment to leave alone: a tool call that targets a specific env (exec,
+    copy, status…) runs autostop first, and must not stop the very environment it is about to use."""
     if not registry_file().exists():
         return []
     if settings is None:
@@ -1697,6 +1700,8 @@ def autostop(now=None, settings=None) -> list[str]:
     stopped = []
     for name in sorted(reg.get("envs") or {}):
         try:
+            if exempt and name == exempt:
+                continue
             meta = load_meta(name)
             if meta.get("pinned"):
                 continue
@@ -1775,7 +1780,9 @@ def dispatch(args: dict, ctx):
         return text_result(f"error: action must be one of {', '.join(ACTIONS)}", True)
     if action != "autostop":
         try:
-            autostop()
+            # The environment this call targets must not be auto-stopped out from under it: `exec`
+            # would otherwise stop an idle env and then fail "is stopped — start it first".
+            autostop(exempt=str(args.get("name") or "").strip().lower())
         except Exception:  # noqa: BLE001
             pass
     try:

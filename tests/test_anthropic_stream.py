@@ -109,3 +109,19 @@ def test_parallel_tool_results_share_one_user_message_with_results_before_images
     assert [m["role"] for m in out] == ["user", "assistant", "user"]
     assert [b["type"] for b in out[2]["content"]] == ["tool_result", "tool_result", "image"]
     assert [b.get("tool_use_id") for b in out[2]["content"][:2]] == ["t1", "t2"]
+
+
+def test_a_non_json_sse_line_does_not_abort_the_reply(monkeypatch):
+    """A proxy or provider can send a heartbeat (`data: ping`) or a partial chunk mid-stream; that
+    must be skipped, not raise json.JSONDecodeError and lose the whole reply."""
+    body = (
+        f"event: message_start\ndata: {json.dumps(HEAD)}\n\n".encode()
+        + b"data: ping\n\n"                       # a heartbeat with no JSON
+        + f"event: content_block_start\ndata: {json.dumps(start(0, {'type': 'text', 'text': ''}))}\n\n".encode()
+        + f"event: content_block_delta\ndata: {json.dumps(delta(0, {'type': 'text_delta', 'text': 'still here'}))}\n\n".encode()
+        + b"data: {truncated\n\n"                 # a malformed object mid-stream
+        + f"event: message_delta\ndata: {json.dumps(TAIL[0])}\n\n".encode()
+    )
+    events, final = run_stream(monkeypatch, body)
+    assert final["content"] == "still here"        # the reply survived both bad lines
+    assert "error" not in [e for e, *_ in events]

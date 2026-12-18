@@ -11,6 +11,12 @@ lands, and is documented on hexiel.tech the same day so the site never goes stal
 - [x] Web UI `/static` handler: compare real path components instead of a string prefix, so a sibling
       directory whose name begins like `hexiel/web` (e.g. `websecrets/`) can never be served, and `..`
       traversal is refused by construction (1.12.1).
+- [x] Streaming: a non-JSON SSE line (a `data: ping` heartbeat, a partial chunk from a proxy) used to
+      raise inside the stream loop and lose the whole reply; `_iter_sse` now skips heartbeats and both
+      provider loops tolerate a malformed chunk (1.12.2).
+- [x] `henv`: every call runs auto-stop first, which could stop the very environment the call targets
+      (`henv exec name=X` then failed "is stopped — start it first"); the named environment is now
+      exempt from that pre-action auto-stop (1.12.2).
 
 ## Release 1.11.0 — persistent environments (`henv`)
 - [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,

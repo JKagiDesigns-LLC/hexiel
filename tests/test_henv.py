@@ -731,6 +731,33 @@ def test_autostop_matrix(tmp_path, monkeypatch):
     assert henv.autostop(now=datetime.datetime.fromtimestamp(now), settings=_settings()) == ["idle"]
 
 
+def test_autostop_exempts_the_environment_a_call_targets(tmp_path, monkeypatch):
+    """`henv exec name=X` runs autostop first; it must not stop X, or the exec then fails 'stopped'."""
+    now = 20_000.0
+    old = now - 31 * 60
+    henv.save_meta(_meta("target", last_used=old))
+    henv.save_meta(_meta("other", last_used=old))
+    monkeypatch.setattr(henv, "container_state", lambda m: "running")
+    monkeypatch.setattr(henv, "_has_connections", lambda m: False)
+    stopped = []
+    monkeypatch.setattr(henv, "stop_env", lambda m, reason="user": stopped.append(m["name"]) or "stopped")
+
+    # the real autostop, called with the target's name, leaves it alone but stops the other
+    assert henv.autostop(now=now, settings=_settings(henv_idle_minutes=30), exempt="target") == ["other"]
+    assert stopped == ["other"]
+
+    # and dispatch passes the named env through as the exemption
+    seen = {}
+    real_autostop = henv.autostop
+    monkeypatch.setattr(
+        henv, "autostop", lambda *a, **k: seen.update(k) or real_autostop(now=now, settings=_settings())
+    )
+    monkeypatch.setattr(henv, "exec_env", lambda meta, args, ctx, settings: "ran")
+    out = henv.dispatch({"action": "exec", "name": "target", "cmd": "true"}, SimpleNamespace(cwd="/tmp"))
+    assert getattr(out, "is_error", False) is False
+    assert seen.get("exempt") == "target"
+
+
 def test_autostop_connection_probe(monkeypatch):
     meta = _meta("ub", ports=["127.0.0.1:8080:80"])
     assert henv._meta_ports(meta) == [8080]

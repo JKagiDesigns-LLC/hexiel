@@ -380,7 +380,10 @@ class AnthropicProvider(AbortableHTTP):
                 usage = {}
                 slots: dict[int, int] = {}      # content-block index -> position in the tool-call list
                 for sse in _iter_sse(resp.iter_lines()):
-                    data = json.loads(sse)
+                    try:
+                        data = json.loads(sse)
+                    except json.JSONDecodeError:
+                        continue  # a malformed chunk mid-stream: skip it, keep the reply
                     mtype = data.get("type", "")
                     if mtype == "message_start":
                         u = data["message"]["usage"]
@@ -609,7 +612,10 @@ class OpenAICompatProvider(AbortableHTTP):
             try:
                 usage, finish = {}, ""
                 for sse in _iter_sse(response.iter_lines()):
-                    data = json.loads(sse)
+                    try:
+                        data = json.loads(sse)
+                    except json.JSONDecodeError:
+                        continue  # a malformed chunk mid-stream: skip it, keep the reply
                     for choice in data.get("choices") or []:
                         if choice.get("finish_reason"):
                             finish = choice["finish_reason"]
@@ -642,13 +648,19 @@ class OpenAICompatProvider(AbortableHTTP):
 
 
 def _iter_sse(lines: Iterator[str]) -> Iterator[str]:
-    """Yield the data payload of each SSE event, skipping comments and keep-alives."""
+    """Yield the JSON payload of each SSE event, skipping comments, keep-alives and anything that is
+    not JSON. A provider (or a proxy in front of one) can send a non-JSON `data:` line — a heartbeat,
+    a partial chunk — and `json.loads` on it at the call site would abort a reply mid-stream; these
+    lines carry no content, so they are dropped here instead."""
     for line in lines:
         line = line.decode() if isinstance(line, bytes) else line
         if line.startswith("data:"):
             data = line[5:].strip()
-            if data and data != "[DONE]":
-                yield data
+            if not data or data == "[DONE]":
+                continue
+            if data[0] not in '{["' and data[:4] not in ("true", "null"):  # a heartbeat, not JSON
+                continue
+            yield data
 
 
 def warm_up(model_config, settings=None) -> None:

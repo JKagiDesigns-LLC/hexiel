@@ -27,6 +27,8 @@ lands, and is documented on hexiel.tech the same day so the site never goes stal
       a model sending `k="6"`, `n="2.5"` or `b="false"` used to raise inside the tool (filed as a
       hexiel incident, when it was the model's mistake) or read the wrong value. A value that cannot be
       read as its declared type is answered as the model's mistake with a retry, never an incident (1.12.4).
+- [x] OCR card: tesseract TSV is external output — a row with an empty or non-numeric column raised
+      ValueError and lost the whole image card; the row is now skipped and the rest kept (1.12.5).
 
 ## Release 1.11.0 — persistent environments (`henv`)
 - [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,

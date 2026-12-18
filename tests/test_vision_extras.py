@@ -195,6 +195,26 @@ def test_ocr_score_prefers_the_reading_that_kept_its_spaces():
     assert vision._ocr_score([(None, "nospacesatall", 0.9)]) == 0.0
 
 
+def test_a_malformed_tesseract_row_is_skipped_not_raised(monkeypatch):
+    """tesseract TSV is external output: a row with an empty or non-numeric column used to raise
+    ValueError and lose the whole image card. It must skip that row and keep the rest."""
+    import types
+
+    tsv = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "1\t1\t0\t0\t0\t0\t100\t50\t100\t50\t\t\n"            # empty conf: skip
+        "5\t1\t1\t1\t1\t1\t10\t20\t30\t12\t96\tSave\n"        # good: keep
+        "5\t1\t1\t1\t1\t2\tbad\t20\t30\t12\t96\tchanges\n"    # non-numeric left: skip
+    ).encode()
+    monkeypatch.setattr(vision, "_rapid_layout", lambda data: [])
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tesseract" if name == "tesseract" else None)
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *a, **k: types.SimpleNamespace(stdout=tsv, returncode=0, stderr=b""),
+    )
+    assert vision._ocr_layout(b"image") == ["bottom-right: Save"]
+
+
 @needs_magick
 @pytest.mark.skipif(not pytest.importorskip("PIL", reason="PIL"), reason="PIL")
 def test_ocr_keeps_the_spaces_in_a_terminal_screenshot(tmp_path):

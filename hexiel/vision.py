@@ -310,15 +310,13 @@ def _ocr_layout(data: bytes, timeout: float = 30.0) -> list[str]:
     for r in rows:
         if len(r) < 12:
             continue
-        level, block, par, line = r[0], r[2], r[3], r[4]
-        left, top, w, h, conf, text = (
-            int(r[6]),
-            int(r[7]),
-            int(r[8]),
-            int(r[9]),
-            float(r[10]),
-            r[11],
-        )
+        try:  # tesseract TSV is external output: a non-numeric or empty column must skip the row, not raise
+            left, top, w, h, conf = (
+                int(r[6]), int(r[7]), int(r[8]), int(r[9]), float(r[10]),
+            )
+        except (ValueError, TypeError):
+            continue
+        level, block, par, line, text = r[0], r[2], r[3], r[4], r[11]
         if level == "1":
             width, height = max(w, 1), max(h, 1)
         if level != "5" or not text.strip() or conf < 40:

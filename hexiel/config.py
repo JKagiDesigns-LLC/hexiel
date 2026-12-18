@@ -109,6 +109,12 @@ searxng_url = ""            # e.g. http://localhost:8888 when search_backend = "
 # [image_routes] picks the model per kind: logo = "…" (any provider) or [image_routes.deepinfra] logo = "…";
 # also candidates = 4, threshold = 7.0 (a lower best score gets one refinement round)
 # redact_secrets = "full"       # hide credentials (API keys, tokens, passwords) from the AI: scrubbed out of tool output and typed text before it reaches any model | "off" = send everything as-is
+# Persistent environments (the henv tool: Linux containers and Windows 11 VMs via dockur/windows).
+# henv_idle_minutes = 30       # auto-stop running envs idle this long; 0 disables (pinned/busy/connected skipped)
+# henv_remote_host = ""        # SSH host (Linux + Docker + /dev/kvm) for Windows VMs from macOS or hosts without KVM, e.g. "josh@build-linux"
+# henv_max_disk_gb = 64        # largest disk a Windows VM may request (and its default)
+# henv_max_count = 3           # most saved environments at once
+# henv_windows_image = "dockurr/windows:6.06"  # pinned Windows VM image (dockur/windows)
 
 [models.glm-flash]
 provider = "openai"         # "openai" = any OpenAI-compatible /chat/completions endpoint
@@ -249,6 +255,11 @@ class Settings:
     formatter: str = "auto"           # "auto" formats a written/edited file with the installed ruff/prettier/gofmt/rustfmt; "off" = leave as written
     sandbox: str = "off"              # "off" | "safe" (macOS seatbelt / Linux bubblewrap) | "container" (docker/podman, needs sandbox_image)
     sandbox_image: str = ""           # sandbox = "container": the image shell commands run in (e.g. "python:3.12-slim")
+    henv_idle_minutes: int = 30       # auto-stop henv environments idle this long; 0 disables
+    henv_max_disk_gb: int = 64        # largest disk a Windows VM may request (and the default)
+    henv_max_count: int = 3           # most saved henv environments
+    henv_remote_host: str = ""        # ssh host (Linux + KVM + Docker) for Windows VMs from macOS / no-KVM hosts
+    henv_windows_image: str = "dockurr/windows:6.06"  # pinned Windows VM image (dockur/windows)
     planner_profile: str = ""         # /delegate: model that writes the plan ("" = fallback_profile, else the current model)
     executor_profile: str = ""        # /delegate: model that does each task ("" = the current model)
     workers: object = "auto"          # /delegate: steps run at once when independent — "auto" = every core but one, or a number
@@ -416,6 +427,11 @@ def _settings_from(settings_raw: dict) -> "Settings":
         sandbox=(str(settings_raw.get("sandbox", "off")).lower()
                  if str(settings_raw.get("sandbox", "off")).lower() in ("off", "safe", "container") else "off"),
         sandbox_image=str(settings_raw.get("sandbox_image", "")),
+        henv_idle_minutes=max(0, int(settings_raw.get("henv_idle_minutes", 30))),
+        henv_max_disk_gb=max(16, int(settings_raw.get("henv_max_disk_gb", 64))),
+        henv_max_count=max(1, int(settings_raw.get("henv_max_count", 3))),
+        henv_remote_host=str(settings_raw.get("henv_remote_host", "") or "").strip(),
+        henv_windows_image=str(settings_raw.get("henv_windows_image", "") or "dockurr/windows:6.06").strip(),
         planner_profile=str(settings_raw.get("planner_profile", "")),
         executor_profile=str(settings_raw.get("executor_profile", "")),
         workers=(lambda v: max(1, int(v)) if str(v).isdigit() else "auto")(settings_raw.get("workers", "auto")),

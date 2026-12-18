@@ -1052,8 +1052,8 @@ class Session:
         self._turn_request = user_shown           # what consulting the strong model is told the user asked for
         if not self.internal and hasattr(self, "loaded_toolsets"):
             from . import toolsets                 # "make me a logo": the image tools are there before the model answers
-            if toolsets.autoload(self, user_text):
-                self.on_event("note", "🖼 loaded the media tools for this picture request")
+            if loaded_now := toolsets.autoload(self, user_text):
+                self.on_event("note", f"🧰 loaded tools for this request: {loaded_now}")
         consult.reset_turn(self)
         if not self.internal and any(m.get("role") == "assistant" for m in self.messages):
             consult.note_user_message(self, user_shown)        # a correction right after hexiel's last answer counts
@@ -1835,10 +1835,11 @@ class Session:
                                       "(auto-approve is set to everything except commits)")
         spends = _spends(tool, args, getattr(self, "_tool_ctx", None))
         if spends:
-            # paid cloud work (AI video generation) asks every time, in auto mode and past allow rules too;
+            # paid cloud work (AI video generation) and destructive/expensive environment creation
+            # (henv create/destroy) ask every time, in auto mode and past allow rules too;
             # guarded, so an "always" answer is not turned into a rule
             guarded = needs_ask = True
-            self.on_event("note", f"💳 {spends} — asking first")
+            self.on_event("note", f"⚠️ {spends} — asking first")
         return tool, rule, needs_ask, guarded, None
 
     def _parallel_safe(self, calls: list[dict]) -> bool:

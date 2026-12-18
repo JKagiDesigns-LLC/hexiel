@@ -18,9 +18,9 @@ def _tokens(defs) -> int:
 
 def test_media_and_container_tools_are_not_sent_by_default():
     names = {t.name for t in tools.build_tools(Toolchain())}
-    assert not names & {"image", "video", "container"}
+    assert not names & {"image", "video", "container", "henv"}
     assert {t.name for t in TS._group_tools("media")} == {"image", "video", "look"}
-    assert {t.name for t in TS._group_tools("containers")} == {"container"}
+    assert {t.name for t in TS._group_tools("containers")} == {"container", "henv"}
     assert _tokens(TS._group_tools("media")) + _tokens(TS._group_tools("containers")) > 1500   # what each request saves
 
 

@@ -4,6 +4,22 @@ Feature program from competitor research + performance/token research. Each feat
 own pip release (tag vX → CI publishes), gets its GitLab ticket updated with a screenshot/copy as it
 lands, and is documented on hexiel.tech the same day so the site never goes stale.
 
+## Release 1.11.0 — persistent environments (`henv`)
+- [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,
+      `copy`, `logs`, `start`, `stop`, `restart`, `pin`/`unpin`, `destroy`, `prune`, `tunnel` and `autostop`.
+      Linux containers (Docker/Podman + Compose, project at `/work`, persistent home) and Windows 11 VMs;
+      registry/state in `home_data_dir()/henv` with 0600 atomic writes and locking; auto-loaded in the containers
+      toolset and for Windows-only requests; `create`/`destroy` always ask approval (`costly`).
+- [x] Windows VM driver (ticket e19072546519): pinned `dockur/windows` on native Linux + KVM, generated compose
+      with read-back ports, SSH exec via askpass, status install progress/readiness; remote Linux + KVM host over
+      SSH (`henv_remote_host`, `DOCKER_HOST=ssh://`) for macOS/no-KVM hosts plus `henv tunnel`; actionable errors
+      when Windows guests are impossible; doctor checks and toolchain virtualization line.
+- [x] Auto-stop (ticket 6a09124d78e8): `henv_idle_minutes = 30` (0 disables), skips pinned, busy and connected
+      environments; `create`/`start`/`exec`/`copy` update `last_used` while `list`/`status` do not; triggered by
+      every `henv` call, startup background thread and the jobs minute tick (timer installed on `henv create`);
+      config/docs for `henv_idle_minutes`, `henv_max_disk_gb`, `henv_max_count`, `henv_remote_host`,
+      `henv_windows_image`; README, website capabilities/config/what's-new updated.
+
 ## Release 0.8.5 — performance + token economy (nothing user-visible broken; everything faster/cheaper)
 - [x] Prefix-cache stability: git state + today's date moved out of the cached system prompt
       (env facts go to a separate fresh line in the payload tail; stable-prefix layers: tools →

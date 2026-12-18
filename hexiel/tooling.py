@@ -79,11 +79,39 @@ class ContainerRuntime:
 
 
 @dataclass
+class Virtualization:
+    system: str = ""
+    kvm: bool = False
+    kvm_detail: str = ""
+
+
+@dataclass
 class Toolchain:
     tools: list[Tool] = field(default_factory=list)
     test_runners: list[TestRunner] = field(default_factory=list)
     container: ContainerRuntime | None = None              # the preferred runtime
     other_containers: list = field(default_factory=list)  # further runtimes on PATH (podman beside docker)
+    virt: Virtualization | None = None                    # KVM availability (henv Windows VMs)
+
+
+def detect_virtualization() -> Virtualization:
+    """KVM availability for henv's Windows VM driver (dockur/windows)."""
+    import platform
+
+    system = platform.system()
+    virt = Virtualization(system=system)
+    if system == "Linux":
+        path = "/dev/kvm"
+        if os.path.exists(path) and os.access(path, os.R_OK | os.W_OK):
+            virt.kvm = True
+            virt.kvm_detail = "/dev/kvm available (KVM)"
+        elif os.path.exists(path):
+            virt.kvm_detail = "/dev/kvm exists but this user cannot read/write it (add the user to the kvm group)"
+        else:
+            virt.kvm_detail = "no /dev/kvm (KVM unavailable)"
+    else:
+        virt.kvm_detail = f"{system}: no local KVM"
+    return virt
 
 
 def _version(cmd: list[str], path: str) -> str:
@@ -221,6 +249,7 @@ def detect_toolchain(cwd: str) -> Toolchain:
     _found = _detect_containers()
     chain.container = _found[0] if _found else None
     chain.other_containers = _found[1:]
+    chain.virt = detect_virtualization()
     return chain
 
 
@@ -255,5 +284,21 @@ def toolchain_section(chain: Toolchain, cwd: str) -> str:
         lines.append("Prefer the `container` tool, which drives this runtime natively.")
     else:
         lines.append("- container runtime: none detected (neither docker nor podman on PATH)")
+    virt = chain.virt or detect_virtualization()
+    if virt.kvm:
+        lines.append(
+            "- **virtualization**: KVM available (/dev/kvm) — `henv` can run a real Windows 11 VM "
+            "(dockur/windows) for Windows-only software, and Linux containers"
+        )
+    elif virt.system == "Linux":
+        lines.append(
+            "- **virtualization**: no usable KVM — `henv` runs Linux containers; Windows VMs need "
+            "KVM or henv_remote_host (a Linux+KVM host over SSH)"
+        )
+    else:
+        lines.append(
+            f"- **virtualization**: {virt.system} (no local KVM) — `henv` can run Linux containers; "
+            "Windows VMs need henv_remote_host (Linux+KVM over SSH) or UTM/Parallels/VMware manually"
+        )
     lines.append("")  # trailing blank line
     return "\n".join(lines)

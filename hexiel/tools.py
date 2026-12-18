@@ -2697,6 +2697,63 @@ def container_tool() -> ToolDef:
     )
 
 
+def henv_tool() -> ToolDef:
+    """Persistent named environments: Linux containers and Windows VMs (in the `containers` group)."""
+    obj = lambda **props: {"type": "object", "properties": props}  # noqa: E731
+    from .henv import ACTIONS
+
+    def _costly(args, ctx):
+        from . import henv
+
+        return henv.costly(args, ctx)
+
+    def _run(args, ctx):
+        from . import henv
+
+        return henv.dispatch(args, ctx)
+
+    return ToolDef(
+        "henv",
+        "Persistent named environments (\"hexiel env\") for an OS/kernel this host lacks: "
+        "kind='linux' is a lightweight container (image, default ubuntu:24.04) with the project at "
+        "/work and a persistent /root home; kind='windows' is a real Windows 11 VM "
+        "(dockur/windows, version 10/11/2022; needs native Linux Docker + /dev/kvm, or "
+        "henv_remote_host over SSH — Docker Desktop/VMM/Sandboxes cannot run Windows guests). "
+        "First Windows boot installs Windows (10–30 min); exec via SSH works once status says ready. "
+        "actions: list; status (name; progress/readiness, ports, disk, auto-stop); create (name, kind, "
+        "image, version, ram e.g. 8G, cpus, disk e.g. 64G, share=host dir default project, ports[]); "
+        "start/stop/restart (name; stop keeps disk and installed software); exec (name, cmd, stdin?, "
+        "timeout?; Linux via sh -c, Windows over SSH in cmd/PowerShell); copy (name, src=local path, "
+        "dst=path inside Linux env, or for Windows lands in the shared folder as Z:\\<name>); logs "
+        "(name, tail?); pin/unpin (exempt from auto-stop); destroy (name, purge=true deletes the disk, "
+        "purge=false keeps data for recovery); prune (days=30, removes old stopped envs); tunnel "
+        "(name, remote Windows console/RDP/SSH ports). list first to reuse an existing env. "
+        "create and destroy always ask the user first. Envs auto-stop after henv_idle_minutes idle.",
+        obj(
+            action={"type": "string", "enum": list(ACTIONS)},
+            name={"type": "string"},
+            kind={"type": "string", "enum": ["linux", "windows"]},
+            image={"type": "string"},
+            version={"type": "string"},
+            ram={"type": "string"},
+            cpus={"type": "integer"},
+            disk={"type": "string"},
+            share={"type": "string"},
+            ports={"type": "array", "items": {"type": "string"}},
+            cmd={"type": "string"},
+            stdin={"type": "string"},
+            src={"type": "string"},
+            dst={"type": "string"},
+            purge={"type": "boolean"},
+            days={"type": "number"},
+            tail={"type": "integer"},
+            timeout=_TIMEOUT_PROP,
+        ),
+        run=_run,
+        costly=_costly,
+    )
+
+
 def build_tools(chain: Toolchain) -> list[ToolDef]:
     from .config import load_config
 

@@ -545,6 +545,8 @@ def _main() -> None:
         session = build_session(cwd, args.model, resumed, readonly_only=bool(ci_ is not None and not args.yes))
     except ValueError as exc:                 # e.g. `hexiel -m typo`: say so instead of a traceback
         raise SystemExit(f"hexiel: {exc}")
+    from . import henv as henv_mod
+    henv_mod.startup_autostop()                  # stop idle henv environments in the background
     memory_mod.ensure_dirs(cwd)
     from . import reporter
     if reporter.mode() != "off":

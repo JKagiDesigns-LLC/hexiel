@@ -415,6 +415,64 @@ def _project_checks(cwd: str) -> list[Check]:
     return out
 
 
+def _henv_checks(cfg, probe: bool = True) -> list[Check]:
+    """Persistent environments (henv): KVM/Docker support for Windows VMs, remote host, disk space."""
+    from .tooling import detect_virtualization
+
+    out: list[Check] = []
+    virt = detect_virtualization()
+    if virt.kvm:
+        out.append(Check("Tools", "henv_windows", OK, "Windows VM support",
+                         "KVM available (/dev/kvm) — henv can run a Windows 11 VM"))
+    elif virt.system == "Linux":
+        out.append(Check(
+            "Tools", "henv_windows", INFO, "no KVM for Windows VMs", virt.kvm_detail,
+            ("Linux containers work with henv; for a Windows VM enable KVM (virtualization in BIOS / "
+             "kvm group) or set henv_remote_host = \"user@linux-host\" in config.toml",),
+        ))
+    else:
+        out.append(Check(
+            "Tools", "henv_windows", INFO, f"{virt.system}: Windows VMs need a remote KVM host",
+            "henv runs Linux containers locally; Windows VMs need a Linux host with KVM",
+            ("set henv_remote_host = \"user@linux-host\" (SSH key access, Docker + /dev/kvm there), "
+             "or use UTM/Parallels/VMware Fusion manually",),
+        ))
+    settings = getattr(cfg, "settings", None) if cfg is not None else None
+    host = str(getattr(settings, "henv_remote_host", "") or "").strip() if settings else ""
+    if host:
+        if probe:
+            try:
+                from .henv import _remote_probe
+
+                ok, info, err = _remote_probe(host, need_kvm=False)
+            except Exception as exc:  # noqa: BLE001 - doctor must never crash on a probe
+                ok, info, err = False, {}, str(exc)
+            if ok:
+                out.append(Check("Tools", "henv_remote", OK, "henv remote host",
+                                 f"{host}: Docker + Compose reachable over SSH ({info.get('home', '')})"))
+            else:
+                out.append(Check("Tools", "henv_remote", WARNING, "henv remote host unreachable",
+                                 err, ("fix SSH key access, Docker + Compose and /dev/kvm on the host, "
+                                       "or update henv_remote_host in config.toml",)))
+        else:
+            out.append(Check("Tools", "henv_remote", OK, "henv remote host", f"configured: {host}"))
+    try:
+        target = home_data_dir() / "henv"
+        probe_path = target
+        while not probe_path.exists() and probe_path != probe_path.parent:
+            probe_path = probe_path.parent
+        free_gb = shutil.disk_usage(str(probe_path)).free / 1e9
+        ok = free_gb >= 64
+        out.append(Check(
+            "Tools", "henv_disk", OK if ok else WARNING, "henv storage space",
+            f"{free_gb:.0f}G free at {probe_path} (Windows VM disk defaults to 64G)",
+            () if ok else ("free disk space or request a smaller disk (e.g. disk=32G) in henv create",),
+        ))
+    except OSError:
+        pass
+    return out
+
+
 def checks(cwd: str, probe: bool = True) -> list[Check]:
     """Every check, grouped in GROUPS order. `probe=False` skips the network (tests, the wizard's quick pass)."""
     cfg, cfg_error = None, ""
@@ -428,7 +486,7 @@ def checks(cwd: str, probe: bool = True) -> list[Check]:
         out += _model_checks(cfg, cfg_error, existed)
     else:
         out += _model_checks_offline(cfg, cfg_error, existed)
-    out += _tool_checks(cwd) + _integration_checks() + _project_checks(cwd)
+    out += _tool_checks(cwd) + _integration_checks() + _project_checks(cwd) + _henv_checks(cfg, probe)
     order = {g: i for i, g in enumerate(GROUPS)}
     out.sort(key=lambda c: order.get(c.group, 99))
     return out

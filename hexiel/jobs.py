@@ -506,6 +506,11 @@ def tick(now: datetime.datetime | None = None, runner=run_job) -> list[str]:
         return tick(now, runner)
     ran = []
     try:
+        try:
+            from . import henv               # idle henv environments auto-stop even while hexiel is closed
+            henv.autostop(now=now)
+        except Exception:  # noqa: BLE001 - housekeeping must never stop scheduled jobs
+            pass
         jobs = load()
         for job in jobs:
             if not job.get("enabled", True):

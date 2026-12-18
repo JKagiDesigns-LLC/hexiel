@@ -564,7 +564,8 @@ needed) · `memory` · `todo` · `gitlab_mr` · `skill` · `knowledge_search` / 
 · `notebook` (Jupyter .ipynb cell edits) · `render` (look at an HTML/Markdown page or URL) · `team` / `team_msg` · desktop toolset: `screenshot` · `clipboard` · `ocr` (auto-loaded when a display is present;
 screenshots attach to the conversation and OCR uses tesseract) · media toolset: `image` (edit, charts, cards, AI generation) and
 `video` (edit, build from scenes, AI clips) · containers toolset: `container` (docker/podman + compose; auto-loaded when the
-project has a Dockerfile or compose file) — plus any MCP server's tools and any OpenWebUI plugin in `plugins/`.
+project has a Dockerfile or compose file) and `henv` (persistent named environments — Linux containers and Windows 11
+VMs; auto-loaded for Windows-only software) — plus any MCP server's tools and any OpenWebUI plugin in `plugins/`.
 
 Toolsets stay out of every request until a task needs them (the model loads one with the tiny `load_tools` tool), so a
 plain coding session doesn't pay for ~1,900 tokens of image, video and container instructions on every turn.
@@ -579,6 +580,41 @@ with no model in the loop: `util` (date math, units, regex test, JSON paths, CSV
 semver, arithmetic) · `have` (is a program or Python package installed, and the install command for this OS when not).
 Optional maths toolset: `maths` (exact symbolic algebra/calculus with sympy, full unit conversion with pint, and
 statistics with stdlib/numpy — plain arithmetic and common units work without the `maths` extra).
+
+### Persistent environments (`henv`) — Linux containers and Windows VMs
+
+When a job needs an operating system or kernel your machine doesn't have — a Windows-only `.exe` or MSI, a
+PowerShell module, the Windows SDK, or an old Linux distro with a different glibc — `henv` ("hexiel env") creates a
+named environment and keeps it: disk, installed software and home directory survive stop and start.
+
+| Kind | What it really is | Where it runs |
+|---|---|---|
+| `kind="linux"` (default) | Linux container (Docker/Podman + Compose, default `ubuntu:24.04`); the project is shared at `/work` and `/root` is persistent | Any host with Docker or Podman |
+| `kind="windows"` | Real Windows 11 VM via pinned `dockurr/windows` (versions 10/11/2022; first boot installs Windows for 10–30 min) | Native Linux with Docker/Podman **and** `/dev/kvm` |
+| `kind="windows"` from macOS or a host without KVM | Same Windows VM, run on a Linux host over SSH (`henv_remote_host`) | Any host that can SSH to a Linux + Docker + KVM machine |
+
+Docker Desktop's Linux VM, Docker VMM and Docker Sandboxes cannot run Windows guests. Without a Linux+KVM host
+(or a `henv_remote_host`), `henv` says so and points at UTM, Parallels or VMware. Every environment supports the
+same lifecycle: `list`, `status` (state, install progress, ports, disk, auto-stop countdown), `create`, `exec`
+(Linux shell or Windows SSH), `copy`, `logs`, `stop`/`start`/`restart`, `pin`/`unpin`, `destroy`, `prune` and
+`tunnel` (forward a remote Windows console/RDP/SSH port). `henv create` and `henv destroy` always ask for approval,
+even with `auto_approve = true`; `destroy` with `purge=false` leaves the data directory for manual recovery.
+
+Idle environments stop after **30 minutes** by default; pinned environments, a running `exec`, and environments
+with established connections on their published ports are skipped. `henv create` installs the every-minute job
+timer so auto-stop continues while hexiel is closed, and `0` disables it. State lives in
+`~/.local/share/hexiel/henv/` (`registry.json` is `0600`; each environment has `env.json`, its generated
+`compose.yml`, and data directories). `hexiel --doctor` checks Docker, `/dev/kvm`, free disk/RAM and
+`henv_remote_host` reachability.
+
+```toml
+[settings]
+henv_idle_minutes = 30                          # stop running envs idle this long; 0 disables
+henv_max_disk_gb = 64                           # largest disk a Windows VM may request (and its default)
+henv_max_count = 3                              # most saved environments at once
+henv_remote_host = ""                           # e.g. "josh@build-linux" — Linux + Docker + /dev/kvm over SSH
+henv_windows_image = "dockurr/windows:6.06"     # pinned Windows VM image
+```
 
 ### Context discipline
 - **Auto-compaction, Claude-Code style:** at 82% of the context window, older

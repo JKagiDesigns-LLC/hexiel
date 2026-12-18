@@ -39,7 +39,8 @@ GROUPS = {
     "certificates (A4 at 300dpi)",
     "maths": "exact maths, unit conversion and statistics: symbolic algebra/calculus with sympy, "
     "units with pint, and stdlib/numpy statistics",
-    "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down)",
+    "containers": "Docker, Docker Compose and Podman (run, exec, logs, build, compose up/down) "
+    "and persistent environments (henv): Linux containers and Windows 11 VMs, kept across stop/start",
 }
 DATA_EXTS = {
     ".csv",
@@ -131,9 +132,9 @@ def _group_tools(group: str) -> list:
 
         return [maths_tool()]
     if group == "containers":
-        from .tools import container_tool
+        from .tools import container_tool, henv_tool
 
-        return [container_tool()]
+        return [container_tool(), henv_tool()]
     return []
 
 
@@ -304,9 +305,23 @@ def wants_schedule(text: str) -> bool:
     return bool(_SCHEDULE_RE.search((text or "")[:2000]))
 
 
+_HENV_RE = re.compile(
+    r"\.(?:exe|msi)\b|\b(?:powershell|windows[- ]only|windows\s+(?:server|vm|app|software|program|"
+    r"application|desktop|build)|visual\s+studio|virtual\s+machine|wine32|run\s+on\s+windows|"
+    r"test\s+on\s+windows|old\s+ubuntu|glibc\s+2\.\d+)\b",
+    re.I,
+)
+
+
+def wants_henv(text: str) -> bool:
+    """True when a message clearly needs a Windows/other-OS environment (the containers group, incl.
+    henv, loads before the model answers). Narrow on purpose: .exe/.msi, PowerShell, Windows-only."""
+    return bool(_HENV_RE.search((text or "")[:3000]))
+
+
 def autoload(session, text: str) -> str:
-    """Load media for a picture request and schedule for a recurring-job request (toolsets = "auto"
-    only). Returns what was added, or ''."""
+    """Load media for a picture request, schedule for a recurring-job request and containers for a
+    Windows/other-OS environment request (toolsets = "auto" only). Returns what was added, or ''."""
     if getattr(session.settings, "toolsets", "auto") != "auto":
         return ""
     loaded = getattr(session, "loaded_toolsets", None)
@@ -318,6 +333,8 @@ def autoload(session, text: str) -> str:
         added.append(load(session, "media"))
     if "schedule" not in loaded and wants_schedule(text):
         added.append(load(session, "schedule"))
+    if "containers" not in loaded and wants_henv(text):
+        added.append(load(session, "containers"))
     return "; ".join(a for a in added if a)
 
 

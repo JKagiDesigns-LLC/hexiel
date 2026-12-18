@@ -1317,6 +1317,27 @@ def _parse_timeout(args: dict, default: float) -> float:
     return tool_timeout(args.get("timeout"), default, SHELL_TIMEOUT_CAP)
 
 
+def _bool_arg(value, field_name: str, default: bool = False) -> bool:
+    """A boolean tool argument, read strictly.
+
+    Models often send `"false"` (a string) for a boolean — and `bool("false")` is True, so a
+    `destroy ... purge="false"` would delete the disk the caller asked to keep. Only a real bool is
+    accepted; the common true/false spellings a model might emit are mapped explicitly, and anything
+    else is refused rather than guessed at."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "y", "on"):
+        return True
+    if text in ("0", "false", "no", "n", "off"):
+        return False
+    raise HenvError(f"{field_name} must be true or false, got {value!r}")
+
+
 def exec_env(meta: dict, args: dict, ctx, settings) -> str:
     name = meta["name"]
     cmd = str(args.get("cmd") or args.get("command") or "").strip()
@@ -1729,7 +1750,7 @@ def costly(args: dict, ctx) -> str:
                 "(shares the project at /work, keeps its home and installed packages)")
     if action == "destroy":
         purge = args.get("purge", True)
-        if purge is False:
+        if purge is False or (not isinstance(purge, bool) and str(purge).strip().lower() in ("false", "0", "no", "n", "off")):
             return f"remove environment '{name}' and its container, keeping its data directory"
         return f"destroy environment '{name}' and permanently delete its container, disk and data"
     if action == "prune":
@@ -1794,7 +1815,7 @@ def dispatch(args: dict, ctx):
         if action == "logs":
             return text_result(logs_env(meta, args))
         if action == "destroy":
-            purge = bool(args.get("purge", True))
+            purge = _bool_arg(args.get("purge"), "purge", default=True)
             return text_result(destroy_env(meta, purge=purge))
         if action == "tunnel":
             return text_result(tunnel_env(meta))

@@ -981,3 +981,36 @@ def test_doctor_henv_checks(monkeypatch, tmp_path):
     titles = {c.name: c for c in checks}
     assert titles["henv_windows"].level == doctor.INFO
     assert titles["henv_remote"].level == doctor.OK and "u@box" in titles["henv_remote"].detail
+
+
+def test_destroy_purge_boolean_is_read_strictly(monkeypatch):
+    """A model sending purge="false" (a string) must keep the data: bool("false") is True, so
+    reading the flag loosely would delete the disk the caller asked to keep."""
+    assert henv._bool_arg(False, "purge", True) is False
+    assert henv._bool_arg("false", "purge", True) is False
+    assert henv._bool_arg("FALSE", "purge", True) is False
+    assert henv._bool_arg("0", "purge", True) is False
+    assert henv._bool_arg("no", "purge", True) is False
+    assert henv._bool_arg(True, "purge", False) is True
+    assert henv._bool_arg("true", "purge", False) is True
+    assert henv._bool_arg(None, "purge", True) is True
+    with pytest.raises(henv.HenvError, match="must be true or false"):
+        henv._bool_arg("maybe", "purge", True)
+
+    # the approval text names the safe action for the same string
+    ctx = SimpleNamespace(cwd="/tmp")
+    assert "keeping its data" in henv.costly({"action": "destroy", "name": "ub", "purge": "false"}, ctx)
+
+    seen = {}
+
+    def fake_destroy(meta, purge=True):
+        seen["purge"] = purge
+        return "destroyed"
+
+    monkeypatch.setattr(henv, "destroy_env", fake_destroy)
+    monkeypatch.setattr(henv, "load_meta", lambda name: {"name": name, "kind": "linux", "driver": "container"})
+    monkeypatch.setattr(henv, "autostop", lambda *a, **k: [])
+    monkeypatch.setattr("hexiel.config.load_config", lambda: SimpleNamespace(settings=_settings()))
+    out = henv.dispatch({"action": "destroy", "name": "ub", "purge": "false"}, ctx)
+    assert seen["purge"] is False
+    assert getattr(out, "is_error", False) is False

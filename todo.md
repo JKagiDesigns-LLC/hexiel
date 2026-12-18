@@ -4,6 +4,11 @@ Feature program from competitor research + performance/token research. Each feat
 own pip release (tag vX → CI publishes), gets its GitLab ticket updated with a screenshot/copy as it
 lands, and is documented on hexiel.tech the same day so the site never goes stale.
 
+## Release 1.12.0 — reliability fixes
+- [x] `henv destroy purge` is read strictly (`_bool_arg`): a model sending `purge="false"` as a string
+      (`bool("false")` is True) used to delete the container, disk and data the caller asked to keep; the
+      approval wording and the action now agree for every true/false spelling.
+
 ## Release 1.11.0 — persistent environments (`henv`)
 - [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,
       `copy`, `logs`, `start`, `stop`, `restart`, `pin`/`unpin`, `destroy`, `prune`, `tunnel` and `autostop`.

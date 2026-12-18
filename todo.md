@@ -23,6 +23,10 @@ lands, and is documented on hexiel.tech the same day so the site never goes stal
       original), `serve` lan (bound 0.0.0.0 with no auth), image edit/convert `strip`, design `raw` and
       `refine`, office merge `pdf`, todo `all`, edit `replace_all`, grep `ignore_case`, shell
       `run_in_background` (1.12.3).
+- [x] Tool arguments are coerced to their schema type once, at the call boundary (`session._coerce_args`):
+      a model sending `k="6"`, `n="2.5"` or `b="false"` used to raise inside the tool (filed as a
+      hexiel incident, when it was the model's mistake) or read the wrong value. A value that cannot be
+      read as its declared type is answered as the model's mistake with a retry, never an incident (1.12.4).
 
 ## Release 1.11.0 — persistent environments (`henv`)
 - [x] `henv` tool (ticket 1a0e613eb367): persistent named environments with `list`, `status`, `create`, `exec`,

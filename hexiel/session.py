@@ -651,6 +651,44 @@ def _left_out(tool, args, exc: KeyError) -> bool:
             and key in ((tool.parameters or {}).get("properties") or {}))
 
 
+def _coerce_args(tool, args: dict) -> tuple[dict, str]:
+    """Coerce a tool call's scalar arguments to the types its schema declares, returning (args, error).
+
+    A model may send `"6"` for an integer, `"false"` for a boolean, or `"2.5"` for a number; the tool
+    then does `int(args["k"])`/`bool(...)` and raises (filed as a hexiel incident) or, worse, reads the
+    wrong value. Only integer/number/boolean fields are touched — a string field is legitimately a
+    string — and a value that cannot be read as the declared type is reported as the model's mistake
+    (a message to retry), never an incident. Same spellings as helpers.as_bool, kept local so a tool
+    call needs no import of the tool layer."""
+    props = (tool.parameters or {}).get("properties") or {}
+    if not isinstance(args, dict):
+        return args, ""
+    out = dict(args)
+    for key, value in args.items():
+        kind = (props.get(key) or {}).get("type")
+        if kind not in ("integer", "number", "boolean") or value is None:
+            continue
+        if kind == "integer" and not isinstance(value, bool):
+            try:
+                out[key] = int(str(value).strip())
+            except (TypeError, ValueError):
+                return args, f"{key} must be a whole number, got {value!r}"
+        elif kind == "number" and not isinstance(value, bool):
+            try:
+                out[key] = float(str(value).strip())
+            except (TypeError, ValueError):
+                return args, f"{key} must be a number, got {value!r}"
+        elif kind == "boolean" and not isinstance(value, bool):
+            text = str(value).strip().lower()
+            if text in ("1", "true", "yes", "y", "on"):
+                out[key] = True
+            elif text in ("0", "false", "no", "n", "off"):
+                out[key] = False
+            else:
+                return args, f"{key} must be true or false, got {value!r}"
+    return out, ""
+
+
 WAKE_PROMPT = ("[system] {notes}\nRead the result and carry on with the task you were doing "
                "(fix failures, or report that it passed).")
 
@@ -1893,6 +1931,14 @@ class Session:
                     prior[1].text + "\n(cached — identical earlier call this session, nothing changed since)"), 0.0
         self._snapshot(tool.name, call["arguments"])
         started = time.time()
+        coerced, coerce_error = _coerce_args(tool, call["arguments"])
+        if coerce_error:
+            # a scalar the model sent in the wrong shape (k="six", read_only="maybe"): tell it what to
+            # send. Not a hexiel bug, so never an incident.
+            return self._tool_message(
+                call, f"error: {tool.name} needs {coerce_error} — call {tool.name} again with it corrected", True
+            ), 0.0
+        call = {**call, "arguments": coerced}
         try:
             result = tool.run(call["arguments"], self.tool_ctx)
         except Exception as exc:  # noqa: BLE001 - record + recover, model continues

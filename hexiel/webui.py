@@ -843,7 +843,9 @@ def make_app(session: Session, driver=None) -> web.Application:
 
     async def static(request):
         path = (WEB_DIR / request.match_info["name"]).resolve()
-        if not str(path).startswith(str(WEB_DIR)) or not path.is_file():
+        # `startswith(str(WEB_DIR))` would also accept a sibling like `websecrets/…`, since that
+        # string also begins with "…/web"; compare real path components instead.
+        if path != WEB_DIR and WEB_DIR not in path.parents or not path.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(path)
 

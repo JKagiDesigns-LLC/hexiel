@@ -7,8 +7,14 @@ Flow (see /delegate, and the `auto_delegate` setting):
     plan      ONE call to the planner model turns request + brief into small, self-contained tasks
     approve   the user sees the plan (delegate_approval)
     execute   each task runs in a fresh, small context on the worker model, then its check runs;
-              failures are retried, then escalated to the planner model once, then the plan stops
+               failures are retried, then escalated to the planner model once, then the task is put
+               back for another try while the rest of the plan carries on
     wrap up   a summary built in code (not by a model) is added to the conversation
+
+The run continues on its own until every task is done or the remaining ones are hard-blocked: a task
+that has used up its attempts, a task waiting on one of those, or a check that asks the user
+(DELEGATE_ATTEMPTS per task, DELEGATE_MAX_ITERATIONS rounds over the plan). When it ends early it
+says which task blocked which, and `/delegate resume` retries the unfinished steps by hand.
 
 The plan is saved in .hexiel/plans/ and mirrored in the project root todo.md so `/delegate resume` can continue.
 """
@@ -31,6 +37,12 @@ from . import llm
 from . import todo as todo_mod
 
 MAX_TASKS = 12
+# A step is attempted, then escalated to the planner model, then attempted once more; a step that uses
+# all of its attempts is out of the round (DELEGATE_ATTEMPTS * MAX_TASKS bounds the rounds below).
+DELEGATE_ATTEMPTS = 3
+DELEGATE_MAX_ITERATIONS = (
+    DELEGATE_ATTEMPTS * MAX_TASKS
+)  # rounds over the plan: the loop always ends
 REVIEW_DIFF_CHARS = 24000  # how much of the combined diff the reviewer is shown
 REVIEW_FILE_CHARS = 6000  # ... and of any one file
 MAX_REVIEW_ISSUES = 6
@@ -163,9 +175,13 @@ class Task:
     constraints: str = ""
     check: str = ""
     depends_on: list = field(default_factory=list)
-    status: str = "pending"  # pending | running | done | failed
+    status: str = "pending"  # pending | running | done | failed | blocked | waiting
     report: str = ""
     changed: list = field(default_factory=list)
+    attempts: int = 0  # times this step has been attempted across the plan's rounds
+    blocked: str = (
+        ""  # why the task cannot be satisfied (a check that asks, a denied rule)
+    )
 
 
 @dataclass
@@ -178,6 +194,18 @@ class Plan:
     created: str = ""
     path: str = ""
     review: str = ""  # "", or what the review found ("no problems", "2 issues found and fixed", ...)
+    paused: bool = (
+        False  # stopped because the user sent a message, not because it ran out of work
+    )
+    blocked: list = field(
+        default_factory=list
+    )  # steps that could not run, and why (see _mark_blocked)
+    round: list = field(
+        default_factory=list
+    )  # step ids this round may run (see execute)
+    override: list = field(
+        default_factory=list
+    )  # step ids this call may run however many attempts they already have
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -912,11 +940,49 @@ def run_check(session, task: Task) -> tuple[bool, str]:
     return proc.returncode == 0, out[-1500:]
 
 
+def _blocked(session, task: Task, failure) -> bool:
+    """True when a task failed for a reason no further attempt can fix: its check asks the user (or is
+    no check at all), or the run's permission rules refuse to run it. Everything else is tried again."""
+    text = str(failure)
+    if "blocked by a permission rule" in text:
+        return True
+    if not task.check:
+        return False  # nothing to run: the worker's own report is all there is, so keep trying
+    from . import (
+        permissions,
+    )  # the same call run_check makes, on the rules as they are now
+
+    return (
+        permissions.decide(session.rules, "bash", {"command": task.check}, session.cwd)
+        == "ask"
+    )
+
+
 def _run_task(session, plan: Plan, task: Task, helper_tools: list, system: str) -> bool:
-    """Run one task in a fresh helper. True when its check passes."""
+    """Run one task in a fresh helper. True when its check passes.
+
+    The task gets `delegate_retries` fix attempts plus one escalation to the planner model; when those
+    are used up (or the check cannot be run at all) it counts as an attempt against the task for the
+    plan's rounds. False with `session._stop` set means cancelled, not failed."""
     wmc, pmc = choose_worker(session), planner_model(session)
     where = f"step {plan.tasks.index(task) + 1}/{len(plan.tasks)}"
     session.set_active_model(wmc, where)
+    try:
+        return _attempt_task(session, plan, task, helper_tools, system, wmc, pmc, where)
+    finally:
+        task.attempts += 1
+
+
+def _attempt_task(
+    session,
+    plan: Plan,
+    task: Task,
+    helper_tools: list,
+    system: str,
+    wmc,
+    pmc,
+    where: str,
+) -> bool:
     helper = make_helper(session, wmc, system, helper_tools)
     errors: list = []
     quiet = {"turn_end", "turn_start"}
@@ -960,6 +1026,11 @@ def _run_task(session, plan: Plan, task: Task, helper_tools: list, system: str) 
                 if ok:
                     return True
                 failure = f"the check `{task.check}` failed:\n{output}"
+            if _blocked(session, task, failure):
+                task.blocked = str(failure).splitlines()[0][:200]
+                task.report = f"blocked: {task.blocked}"
+                say(session, f"⛔ step {task.id} cannot be satisfied: {task.blocked}")
+                return False
             if session._stop.is_set():
                 return False
             attempt += 1
@@ -1008,6 +1079,15 @@ def _touch(a: Task, b: Task) -> bool:
     return False
 
 
+def _runnable_now(session, plan: Plan) -> list:
+    """The steps an idle worker may start now: what this call handed the round, or what it overrides.
+    A step left over from an earlier call waits for the next round's retry, so the engine's "start
+    anything pending" rule cannot turn it into a retry loop of its own."""
+    candidates = runnable(plan)
+    mine = set(plan.round or ()) | set(plan.override or ())
+    return [t for t in candidates if t.id in mine or t.attempts == 0]
+
+
 def runnable(plan: Plan) -> list:
     """Pending steps that can start now: dependencies done, and no clash with a running or earlier unfinished step."""
     done = {t.id for t in plan.tasks if t.status == "done"}
@@ -1037,16 +1117,23 @@ def runnable(plan: Plan) -> list:
 
 
 def execute(session, plan: Plan, resumed: bool = False) -> bool:
-    """Run the plan's pending tasks, several at once when they are independent. True when every task is done."""
+    """Run the plan to the end, on its own: pending tasks run, several at once when they are independent,
+    and the ones that fail are put back for another round while anything else can still make progress.
+    True when every task is done. It returns early only when the user interrupted it; otherwise it runs
+    until every task is done or the rest are hard-blocked (a task out of attempts, or one waiting on
+    such a task), or until DELEGATE_MAX_ITERATIONS rounds have gone by — so it always terminates
+    (NASA Power of 10, rule 2)."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     tools = [t for t in session.tools if t.name != "task"]
-    total = len(plan.tasks)
     lock = threading.RLock()
     n_workers = worker_count(session)
 
     def one(task: Task) -> bool:
-        n = plan.tasks.index(task) + 1
+        # the steps this round: a retried task is a new step at the end of the plan's list
+        tasks = plan.tasks
+        n = tasks.index(task) + 1
+        total = len(tasks)
         with lock:
             say(session, f"▶ step {n}/{total}: {task.title}")
             save_plan(session, plan)
@@ -1068,42 +1155,148 @@ def execute(session, plan: Plan, resumed: bool = False) -> bool:
                 )
         return ok
 
-    failed = False
+    rounds = 0
+    paused = False
+    while (
+        True
+    ):  # one attempt, then one round per retry; every loop needs work left to go on
+        rounds += 1
+        plan.blocked.clear()
+        paused = _run_round(
+            session,
+            plan,
+            one,
+            lock,
+            n_workers,
+            FIRST_COMPLETED,
+            wait,
+            ThreadPoolExecutor,
+        )
+        if paused or session._stop.is_set() or _all_done(plan):
+            break
+        if not _round_again(session, plan, rounds):
+            break
+    plan.round = []
+    with lock:
+        plan.paused = paused
+        if _all_done(plan):
+            sync_todo(session, plan, left_off="plan finished")
+    return _all_done(plan) or paused
+
+
+def _all_done(plan: Plan) -> bool:
+    """True when every step ended as done: the plan's own definition of finished."""
+    return all(t.status == "done" for t in plan.tasks)
+
+
+def _round_again(session, plan: Plan, rounds: int) -> bool:
+    """After a round: pick what may run in the next one. True when the loop should carry on, False when
+    the plan is done for good — nothing left can pass, or the round cap is reached.
+
+    A step that used its attempts up is out of the run, and so is every step waiting on one: neither can
+    be retried into passing, so they are blocked (see _mark_blocked) instead of run again."""
+    left = [t for t in plan.tasks if t.status != "done"]
+    by_id = {t.id: t for t in plan.tasks}
+    for t in left:
+        if t.attempts >= DELEGATE_ATTEMPTS:
+            t.status = "blocked"
+    for t in left:
+        deps = [by_id[d] for d in t.depends_on if by_id.get(d)]
+        if any(d.status == "blocked" for d in deps):
+            t.status = "blocked"
+    retry = [t for t in left if t.status not in ("blocked", "waiting")]
+    if not retry:
+        _mark_blocked(session, plan, left)
+        return False
+    if rounds >= DELEGATE_MAX_ITERATIONS:
+        say(
+            session,
+            f"⏹ the plan hit its round cap ({DELEGATE_MAX_ITERATIONS}) with "
+            f"{len(left)} step(s) unfinished",
+        )
+        # The cap is a hard stop like any other: name what is left and why. Leaving these steps
+        # `pending` would make the report say "blocked by nothing left that can run", which reads
+        # as though the plan were idle rather than out of rounds (see _mark_blocked).
+        for t in retry:
+            t.status = "blocked"
+            t.blocked = (
+                t.blocked or "the plan ran out of rounds before this step passed"
+            )
+        _mark_blocked(session, plan, left)
+        return False
+    plan.paused = False
+    for t in retry:
+        t.blocked = ""
+        t.status = "pending"
+    say(
+        session,
+        f"↻ round {rounds + 1}/{DELEGATE_MAX_ITERATIONS}: retrying {len(retry)} unfinished step(s)",
+    )
+    # only a step this round picked runs next time; the rest wait for a round of their own
+    plan.round = [t.id for t in retry]
+    return True
+
+
+def _run_round(
+    session, plan, one, lock, n_workers, FIRST_COMPLETED, wait, pool_cls
+) -> bool:
+    """One pass over the plan: run whatever can start now, in parallel, until nothing is running.
+    True when it stopped because the user sent a message."""
     running: dict = {}
-    with ThreadPoolExecutor(
-        max_workers=n_workers, thread_name_prefix="hexiel-step"
-    ) as pool:
+    with pool_cls(max_workers=n_workers, thread_name_prefix="hexiel-step") as pool:
         while True:
-            if (
-                not failed
-                and not session._stop.is_set()
-                and session.has_pending()
-                and not running
-            ):
+            if not session._stop.is_set() and session.has_pending() and not running:
                 say(
                     session,
                     "⏸ pausing the plan because you sent a message — /delegate resume continues it",
                 )
-                break
-            if not failed and not session._stop.is_set() and not session.has_pending():
+                return True
+            if not session._stop.is_set() and not session.has_pending():
                 with lock:
-                    for task in runnable(plan)[: max(0, n_workers - len(running))]:
+                    idle = max(0, n_workers - len(running))
+                    for task in _runnable_now(session, plan)[:idle]:
                         task.status = "running"
                         running[pool.submit(one, task)] = task
             if not running:
-                break
+                return False
             finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
             for f in finished:
                 running.pop(f)
                 try:
-                    ok = f.result()
-                except Exception:
-                    ok = False
-                failed = failed or not ok
-    with lock:
-        if all(t.status == "done" for t in plan.tasks):
-            sync_todo(session, plan, left_off="plan finished")
-    return all(t.status == "done" for t in plan.tasks)
+                    f.result()
+                except Exception as exc:  # noqa: BLE001 — one() records it on the task; keep the pool running
+                    say(session, f"⚠ a step raised: {str(exc)[:120]}")
+
+
+def _mark_blocked(session, plan: Plan, left: list) -> None:
+    """Nothing left can run: name why, and which step is waiting on which."""
+    by_id = {t.id: t for t in plan.tasks}
+    for t in left:
+        waiting = [
+            by_id[d] for d in t.depends_on if by_id.get(d) and by_id[d].status != "done"
+        ]
+        if waiting:
+            t.status = "waiting"
+            t.blocked = f"waiting on step {', '.join(str(w.id) for w in waiting)}"
+        elif not t.blocked:
+            t.blocked = (
+                "out of attempts"
+                if t.attempts >= DELEGATE_ATTEMPTS
+                else "it never ended its attempt"
+            )
+        say(session, f"⛔ step {t.id} blocked: {t.blocked}")
+    if left:
+        plan.blocked = [
+            f"{t.id}. {t.title} — {t.blocked or 'it never ended its attempt'}"
+            for t in left
+        ]
+        say(
+            session,
+            f"Plan blocked with {len(left)} step(s) left:\n"
+            + "\n".join(f"  • {b}" for b in plan.blocked),
+        )
+        sync_todo(session, plan, left_off=f"blocked: {plan.blocked[0][:120]}")
+        save_plan(session, plan)
 
 
 def _ask(session, *a, **k):
@@ -1115,17 +1308,37 @@ def _ask(session, *a, **k):
         return session.on_approve(*a, **k)
 
 
-def summary_text(plan: Plan, finished: bool) -> str:
+def summary_text(plan: Plan, finished: bool, paused: bool = False) -> str:
+    """The end-of-run report, printed when the plan loop actually ends. A plan that ended early says
+    which step blocked it and what that step is waiting for; the manual `/delegate resume` is named
+    only when retrying by hand could still change something."""
     done = sum(1 for t in plan.tasks if t.status == "done")
-    head = (
-        f"Plan complete: {done}/{len(plan.tasks)} tasks done."
-        if finished
-        else f"Plan stopped: {done}/{len(plan.tasks)} tasks done. `/delegate resume` continues from the first unfinished one."
-    )
+    if (
+        paused
+    ):  # the user spoke: the run stopped for them, whatever is left, so say so first
+        head = (
+            f"Plan paused: {done}/{len(plan.tasks)} tasks done. "
+            "`/delegate resume` continues from the first unfinished one."
+        )
+    elif finished:
+        head = f"Plan complete: {done}/{len(plan.tasks)} tasks done."
+    else:
+        why = plan.blocked[0] if plan.blocked else "nothing left that can run"
+        head = f"Plan stopped: {done}/{len(plan.tasks)} tasks done — blocked by {why}."
+        if not _only_dead(plan):
+            head += " `/delegate resume` retries the unfinished steps."
     lines = [head, f"({plan.summary})", ""]
     for t in plan.tasks:
-        mark = {"done": "✓", "failed": "✗", "running": "…"}.get(t.status, "·")
+        mark = {
+            "done": "✓",
+            "failed": "✗",
+            "blocked": "⛔",
+            "waiting": "⏳",
+            "running": "…",
+        }.get(t.status, "·")
         detail = _short(t.report, 110) if t.status in ("done", "failed") else ""
+        if t.status in ("blocked", "waiting") and t.blocked:
+            detail = _short(t.blocked, 110)
         lines.append(f"- {mark} {t.id}. {t.title}" + (f" — {detail}" if detail else ""))
     if plan.review:
         lines += ["", f"Review: {plan.review}"]
@@ -1133,6 +1346,13 @@ def summary_text(plan: Plan, finished: bool) -> str:
     if changed:
         lines += ["", "Files changed: " + ", ".join(f"`{f}`" for f in changed[:20])]
     return "\n".join(lines)
+
+
+def _only_dead(plan: Plan) -> bool:
+    """True when retrying by hand cannot change anything: every unfinished step is one the loop may not
+    hand to a worker again (a check that asks the user, or a rule that denies it)."""
+    left = [t for t in plan.tasks if t.status != "done"]
+    return bool(left) and all(t.status == "blocked" for t in left)
 
 
 # ---------------------------------------------------------------- review
@@ -1315,7 +1535,9 @@ def review_and_fix(session, plan: Plan) -> bool:
     plan.tasks.extend(new)
     plan.review = f"{len(issues)} problem(s) found by {result['by']}"
     save_plan(session, plan)
-    ok = execute(session, plan)
+    ok = _drive(
+        session, plan, allow={t.id for t in new}
+    )  # the fix steps get the same retries and rounds as any other step
     plan.review += " and fixed" if ok else " — not all fixed"
     save_plan(session, plan)
     return ok
@@ -1336,11 +1558,24 @@ def _approve_plan(session, plan: Plan) -> bool:
 
 
 def _finish(session, plan: Plan, finished: bool) -> None:
-    text = summary_text(plan, finished)
+    text = summary_text(plan, finished, paused=plan.paused)
     session.messages.append({"role": "assistant", "content": text})
     session.on_event("text", text)
     session.on_event("turn_end")
     session.save()
+
+
+def _drive(session, plan: Plan, resumed: bool = False, *, allow=frozenset()) -> bool:
+    """Run the plan to the end. `execute` keeps going by itself while anything can still progress, so a
+    step that failed only stops the plan when it is hard-blocked or the user interrupted the run.
+
+    `allow` names tasks (by `id`) that may run even though an earlier call already tried them: the second
+    pass of a run about to report, or the fix steps a review just added."""
+    if plan.paused or session._stop.is_set():
+        return False
+    plan.override = [t.id for t in plan.tasks if t.id in allow]
+    plan.paused = False
+    return execute(session, plan, resumed=resumed)
 
 
 def _run_whole(session, request: str) -> bool:
@@ -1367,7 +1602,7 @@ def _run_whole(session, request: str) -> bool:
         return False
     save_plan(session, plan)
     sync_todo(session, plan, left_off="starting")
-    finished = execute(session, plan)
+    finished = _drive(session, plan)
     if finished and not session._stop.is_set():
         finished = review_and_fix(session, plan)
     if session._stop.is_set():
@@ -1378,16 +1613,22 @@ def _run_whole(session, request: str) -> bool:
 
 
 def resume(session) -> bool:
+    """`/delegate resume`: the manual continuation, for a plan the user stopped or a task hexiel may
+    not retry by itself. Each run gets a fresh set of attempts."""
     plan = latest_unfinished(session.cwd)
     if plan is None:
         say(session, "no unfinished plan to resume")
         session.on_event("turn_end")
         return True
-    for t in plan.tasks:
-        if t.status in ("running", "failed"):
-            t.status = "pending"
+    plan.paused = False
     say(session, f"▶ resuming: {plan.summary}")
-    finished = execute(session, plan, resumed=True)
+    for t in plan.tasks:  # a fresh set of attempts for every step that is not done yet
+        if t.status != "done":
+            t.status = "pending"
+            t.attempts = 0
+            t.blocked = ""
+    stuck = {t.id for t in plan.tasks if t.status != "done"}
+    finished = _drive(session, plan, resumed=True, allow=stuck)
     if finished and not session._stop.is_set():
         finished = review_and_fix(session, plan)
     if session._stop.is_set():

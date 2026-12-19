@@ -281,7 +281,21 @@ Goal: hexiel on the phone can be the assistant the user summons the way they wou
       requires device unlock; no chat text on the lock screen unless the user opts in
 - [ ] Tests: unit tests for the intent/deep-link parsing and widget data model (vitest where JS, JUnit/XCTest where native);
       screenshots of each widget and of the assistant overlay on an emulator/simulator as ticket evidence
+- [ ] **Chat: a jump-to-newest button** (asked 2026-12-18). Opening a chat must land on the newest message, a new
+      message must never steal the view while the reader has scrolled up, and a button must appear to return to the
+      bottom. The follow logic is done and committed (`hexiel-app` `src/app/shared/chat-view.ts`: `following`,
+      `STICK_PX`, `onScroll`, `toBottom`), and `scrollToBottom()` + a public `following` were added for the button —
+      but nothing calls them: `chat.page.ts`'s `<hx-chat-view>` has no button and `chat-view.spec.ts` has no test.
+      Wire the button (icon + `aria-label`, hidden while `following()` is true), add vitest cases for the scroll-up
+      guard and the jump, and document it in `docs/assistant-platform-capabilities.md`.
 - [x] Store listing + privacy text updated (microphone, speech, assistant role); website page for the phone app lists the widgets
+- [ ] **Image upload in the app does not work** (reported by the owner 2026-12-18). Sending a picture from the phone
+      fails. The path is `attach.prepareFile` (shrink to `MAX_UPLOAD` 6 MB) → `relay.upload` (`POST /api/paste-image`,
+      `Content-Type` resolved by `guessType` because Android's picker hands over an empty `file.type`) → the machine's
+      `webui.api_paste_image` (20 MB cap, `clipboard.save_image`). Limits do not explain it (6 MB < relay's 8 MB < 20 MB),
+      so reproduce on a device and catch the real failure: the picker (`PICKER_ACCEPT` excludes HEIC), the canvas
+      re-encode, a 401 from the relay, or `save_image` rejecting the type. The 78f717d fix (empty Content-Type) is in;
+      this is something else.
 
 ## Next — Python does the work: files, media and documents without model walls (researched 2026-11-12)
 Principle: every tool is deterministic Python that returns a short text summary plus the output path, so ANY

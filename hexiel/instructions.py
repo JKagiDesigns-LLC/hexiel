@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tomllib
@@ -138,6 +139,17 @@ def instructions_dir(cwd: str) -> Path:
 
 def global_instructions_dir() -> Path:
     return home_config_dir() / "instructions"
+
+
+def _unique_tmp(path: Path) -> Path:
+    """A temp name beside `path` that no other writer can collide with.
+
+    The write path is: fill a temp file, verify it, then os.replace it over `path` (atomic). A fixed
+    `.tmp` name was shared by every writer, so two hexiel processes (or threads) syncing the same
+    instructions folder could interleave on one temp file and one could replace a half-written file.
+    PID + a random token makes each tempfile private; a crash leaves at most a stray dot-file, which
+    the next sync's cleanup (or the caller's own cleanup) removes."""
+    return path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
 
 
 def codex_home() -> Path:
@@ -445,7 +457,7 @@ def write_topics(src: Source, dest: Path) -> list[Path]:
     tmps: list[tuple[Path, Path]] = []
     try:
         for path, content in plans:
-            tmp = path.with_name(path.name + ".tmp")
+            tmp = _unique_tmp(path)
             tmp.write_text(content)
             tmps.append((tmp, path))
         for tmp, path in tmps:
@@ -963,7 +975,7 @@ def _migrate_dir(dest: Path) -> int:
         tmps: list[tuple[Path, Path]] = []
         try:
             for path, content in plans:
-                tmp = path.with_name(path.name + ".tmp")
+                tmp = _unique_tmp(path)
                 tmp.write_text(content)
                 tmps.append((tmp, path))
             for tmp, path in tmps:

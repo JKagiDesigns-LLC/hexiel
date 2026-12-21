@@ -123,6 +123,23 @@ _UNITS = {
     "gib": (1073741824.0, "bytes"),
     "tib": (1099511627776.0, "bytes"),
 }
+# Unit symbols pint parses as a different quantity than the one people mean. `F` is farad to pint and
+# Fahrenheit to everyone writing a temperature; `mb` is millibarn (area) and not megabyte. Spelled out,
+# pint has no doubt, so the shorthand is expanded before it is handed over. Keys are the lower-case,
+# singular forms `_unit_key` produces, and the table covers only the ambiguous shorthands: an
+# unambiguous one ('km', 'GiB') is left to pint as written.
+_PINT_ALIASES = {
+    "f": "degF",
+    "c": "degC",
+    "k": "kelvin",
+    "b": "byte",
+    "mb": "Mbyte",
+    "kb": "kbyte",
+    "gb": "Gbyte",
+    "tb": "Tbyte",
+}
+
+
 # Temperature is not a multiply: it has an offset, so it gets its own functions (to_base, from_base).
 _TEMPS = {
     "c": (lambda v: v, lambda v: v),
@@ -317,12 +334,33 @@ def _op_units(args: dict, ctx: ToolContext) -> ToolResult:
     if pint:
         try:
             handle, _ = pint.UnitRegistry(), None
-            found = handle.Quantity(raw)
-            converted = found.to(target)
+            found = handle.Quantity(_expand_pint_units(raw))
+            converted = found.to(_expand_pint_units(target))
             return text_result(f"{found} = {converted}   (pint)")
         except Exception as exc:  # noqa: BLE001 - pint raises for an unknown unit or a bad dimension
+            # pint's own refusals are written for a programmer ("Cannot convert from 'kilometer'
+            # ([length]) to 'kilogram' ([mass])") and read badly in a tool result. Where the offline
+            # table already has a plainer answer — a different-kinds refusal, or how to write a value
+            # it could not read — say that instead, and only fall back to pint's text when it has none.
+            plain = _units_fallback(raw, target)
+            if _is_refusal(plain):
+                return text_result(plain, is_error=True)
             return text_result(f"pint could not convert that: {exc}", is_error=True)
     return _units_result(raw, target)
+
+
+def _expand_pint_units(text: str) -> str:
+    """`text` with ambiguous unit shorthands spelled out the way pint reads them correctly.
+
+    '100 F' is a temperature to whoever typed it and a capacitance to pint, which parses `F` as farad;
+    '1.5 GB to mb' means megabytes and not millibarns. Only the shorthands in `_PINT_ALIASES` are
+    rewritten, and only when they stand alone as a unit — the rest of the string, including a unit
+    written out in full, is handed to pint untouched."""
+    out = []
+    for piece in text.split():
+        alias = _PINT_ALIASES.get(_unit_key(piece))
+        out.append(alias if alias else piece)
+    return " ".join(out)
 
 
 def _unit_key(name: str) -> str:
@@ -349,6 +387,15 @@ def _is_conversion(message: str) -> bool:
     return "offline conversion" in message
 
 
+def _is_refusal(message: str) -> bool:
+    """True when the offline table produced a refusal rather than a number.
+
+    Its refusals are already phrased for a reader — 'cannot convert km (length) to kg (mass): different
+    kinds of quantity', 'cannot read ...: give it as '<number> <unit>'' — so pint's exception is only
+    reported when the table has nothing plainer to say."""
+    return not _is_conversion(message) and "cannot " in message
+
+
 def _units_fallback(raw: str, target: str) -> str:
     """The conversions that need no library. Anything it does not know is refused, never approximated."""
     parts = raw.replace(",", "").split()
@@ -365,8 +412,11 @@ def _units_fallback(raw: str, target: str) -> str:
     from_unit, to_unit = _unit_key(parts[1]), _unit_key(target)
     if from_unit in _TEMPS and to_unit in _TEMPS:
         to_base, from_base = _TEMPS[from_unit][0], _TEMPS[to_unit][1]
+        # Same precision as the multiplicative path below: 4 significant figures turned 100 F into
+        # "37.78", which is right to 2dp but not to the 6 significant figures the answer is read at.
+        # An offset conversion is no less exact than a factor one, so it is printed the same way.
         return (
-            f"{raw} = {from_base(to_base(amount)):.4g} {target}   (offline conversion)"
+            f"{raw} = {from_base(to_base(amount)):.10g} {target}   (offline conversion)"
         )
     if from_unit in _UNITS and to_unit in _UNITS:
         factor_from, kind_from = _UNITS[from_unit]

@@ -112,7 +112,8 @@ def test_units_says_what_to_install_for_a_unit_it_does_not_know(ctx):
     ("value", "to", "expected"),
     [
         ("12 km", "miles", 7.456454307),
-        ("100 F", "celsius", 37.78),
+        # (100-32)*5/9 = 37.77777..., so 37.78 was only right to 2dp.
+        ("100 F", "celsius", 37.777777),
         ("0 celsius", "fahrenheit", 32.0),
         ("3 hours", "seconds", 10800.0),
         ("2 days", "minutes", 2880.0),

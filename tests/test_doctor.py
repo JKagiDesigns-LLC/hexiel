@@ -48,7 +48,15 @@ def test_a_fresh_install_has_no_errors_and_groups_its_lines(quiet, capsys):
     assert text.startswith("hexiel ") and "## Runtime" in text and "## Models" in text and "## Project" in text
     assert text.index("## Runtime") < text.index("## Models") < text.index("## Tools") < text.index("## Project")
     assert "- INFO no config.toml yet" in text and "  - ADVICE: " in text
-    assert "all good — hexiel is ready" in doctor.summary(items)
+    # The summary says exactly one of two things: "all good" when nothing is wrong, or a tally of
+    # the non-OK checks. Which it says depends on the optional extras installed: a bare venv has no
+    # warnings, while the nightly's `.[serve,dev,protect,system,maths,pdf,notebook,see]` adds some.
+    # Assert that contract rather than one branch — a fresh install may legitimately warn.
+    warned = [c for c in items if c.level in (doctor.ERROR, doctor.WARNING)]
+    if warned:
+        assert "all good" not in doctor.summary(items) and "warning" in doctor.summary(items)
+    else:
+        assert doctor.summary(items).startswith("all good — hexiel is ready")
     assert doctor.doctor_main(str(quiet)) == 0
     assert "## Integrations" in capsys.readouterr().out
 

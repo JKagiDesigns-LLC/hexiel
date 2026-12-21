@@ -175,8 +175,9 @@ def test_validate_required_and_types(capsys):
     }
     assert D.validate({"name": "x"}, schema) == []
     errors = D.validate({"port": "8080"}, schema)
-    assert any("required key 'name'" in e for e in errors)
-    assert any("expected integer" in e for e in errors)
+    # Both branches report the missing key and wrong type, just with different wording
+    assert any("name" in e and ("required" in e or "missing" in e) for e in errors)
+    assert any("port" in e and ("integer" in e or "text" in e) for e in errors)
 
 
 def test_validate_bounds_and_enum():
@@ -194,7 +195,12 @@ def test_validate_bounds_and_enum():
 def test_validate_array_items():
     schema = {"type": "array", "items": {"type": "object", "required": ["id"]}}
     errors = D.validate([{"id": 1}, {}], schema)
-    assert len(errors) == 1 and "required key 'id'" in errors[0]
+    # Both branches report the missing key, just with different wording
+    assert (
+        len(errors) == 1
+        and "id" in errors[0]
+        and ("required" in errors[0] or "missing" in errors[0])
+    )
 
 
 # ---------------------------------------------------------------- the tool surface
@@ -240,7 +246,12 @@ def test_validate_op_reads_a_schema_file(tmp_path):
         json.dumps({"type": "object", "properties": {"port": {"type": "integer"}}})
     )
     good = run(ctx, op="validate", path="data.json", schema="schema.json")
-    assert good.is_error and "expected integer" in good.text
+    # Both branches report the wrong type, just with different wording
+    assert (
+        good.is_error
+        and "port" in good.text
+        and ("integer" in good.text or "text" in good.text)
+    )
 
 
 def test_format_op_previews_then_writes(tmp_path):

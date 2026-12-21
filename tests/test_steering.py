@@ -150,7 +150,9 @@ def test_a_cancelled_turn_keeps_queued_messages_for_a_follow_up(tmp_path, monkey
 # ---------------------------------------------------------------- /delegate
 
 
-def test_a_delegated_plan_pauses_when_the_user_speaks(tmp_path, monkeypatch):
+def test_a_delegated_plan_finishes_even_when_the_user_sends_a_message(
+    tmp_path, monkeypatch
+):
     from test_delegate import PLANNER, WORKER, Planner, Worker, plan_json
     from hexiel import llm, planner
 
@@ -189,9 +191,10 @@ def test_a_delegated_plan_pauses_when_the_user_speaks(tmp_path, monkeypatch):
 
     s.on_event = watch
     s.run_turn("/delegate make three files")
-    assert (tmp_path / "a.txt").exists() and not (tmp_path / "b.txt").exists()
-    assert any("pausing the plan" in e[1] for e in events if e[0] == "note")
-    assert "Plan paused: 1/3" in s.messages[-1]["content"]
+    assert all((tmp_path / f).exists() for f in ("a.txt", "b.txt", "c.txt"))
+    assert not any("pausing the plan" in e[1] for e in events if e[0] == "note")
+    summary = s.messages[-1]["content"]
+    assert "Plan complete: 3/3" in summary and "/delegate resume" not in summary
     assert s.take_pending() == ["wait, use b.md instead"]
 
 

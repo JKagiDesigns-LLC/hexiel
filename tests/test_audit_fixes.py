@@ -299,22 +299,20 @@ def test_parallel_tool_results_stay_contiguous_when_one_returns_an_image():
     assert [m["role"] for m in tail_img] == ["assistant", "tool", "user"]
 
 
-def test_delegate_resume_is_recognised_behind_the_env_note():
+def test_delegate_resume_is_not_a_special_command(monkeypatch):
     from hexiel import planner
     from hexiel.session import ENV_MARK
     called = []
-    class S:                                              # only what maybe_delegate touches before the resume branch
+    class S:
         settings = type("St", (), {})()
         active_model = ""
         def on_event(self, *a, **k): pass
     import hexiel.planner as pm
-    orig = pm.resume
-    pm.resume = lambda session: called.append(1) or True
-    try:
-        assert pm.maybe_delegate(S(), f"{ENV_MARK}\nToday's date: x\n\nresume", forced=True) is True
-    finally:
-        pm.resume = orig
-    assert called == [1]
+    assert not hasattr(pm, "resume")
+    monkeypatch.setattr(pm, "_run_whole", lambda session, request: called.append(request) or True)
+    request = f"{ENV_MARK}\nToday's date: x\n\nresume"
+    assert pm.maybe_delegate(S(), request, forced=True) is True
+    assert called == [request]                           # an ordinary forced request, not a resume
 
 
 def test_superseded_read_of_a_different_line_range_is_not_shrunk(tmp_path):

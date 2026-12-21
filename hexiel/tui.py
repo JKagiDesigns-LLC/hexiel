@@ -1142,6 +1142,7 @@ class StatusLine(Static):
         )
         self._timers_at = 0.0
         self._timers_text = ""
+        self._last_markup = object()
 
     def _live_session(self):
         return getattr(self.app, "session", None) or self._session
@@ -1175,9 +1176,7 @@ class StatusLine(Static):
                 mode = f"[{MUTED}]auto-approve · asks before commits[/]"
             else:
                 mode = f"[b {RED}]AUTO-APPROVE ALL[/]"
-            from . import timers as timers_mod
-
-            timer = timers_mod.summary(session)
+            timer = self.timers_summary(session)
             from . import testrun as testrun_mod
 
             activity = getattr(
@@ -1220,9 +1219,14 @@ class StatusLine(Static):
                     continue
                 shown.append(markup)
                 used += cost
-            self.update(" " + f"  [{FAINT}]·[/]  ".join(shown))
+            markup = " " + f"  [{FAINT}]·[/]  ".join(shown)
+            if markup != self._last_markup:
+                self._last_markup = markup
+                self.update(markup)
         except Exception:  # noqa: BLE001 - the footer must never crash the app
-            self.update(" hexiel")
+            if self._last_markup != " hexiel":
+                self._last_markup = " hexiel"
+                self.update(" hexiel")
 
     def on_resize(self) -> None:
         self.refresh_text()
@@ -1338,6 +1342,7 @@ class Sidebar(Vertical):
             object()
         )  # the todo line drawer last saw: the same text is not laid out twice
         self._pending_disk_rows: list[str] = []
+        self._last_body = object()
         self._todo = Static("", id="sidebar-todo")
         self._body = Static("", id="sidebar-body")
         self._keys = Static(
@@ -1437,7 +1442,10 @@ class Sidebar(Vertical):
         )  # spend, then the todo line: how the rail has always read
         if todo_line:
             rows.append(f"[{MUTED}]{fit(todo_line, inner)}[/]")
-        self._body.update("\n".join(rows))
+        body = "\n".join(rows)
+        if body != self._last_body:
+            self._last_body = body
+            self._body.update(body)
 
 
 from .commands import BUILTIN as COMMANDS  # noqa: E402 - shared with the web UI
@@ -2226,6 +2234,7 @@ class HexielTUI(App):
         self._rendered_stream = (
             ""  # what the Markdown widget currently shows (paint only when it changes)
         )
+        self._painted_stream = ""  # raw stream text behind the current live paint
         self._flush_timer = (
             None  # coalesces streamed deltas into a few repaints a second
         )
@@ -3692,6 +3701,7 @@ class HexielTUI(App):
             self._refresh_status()
             return
         if event in ("timers", "tests"):
+            self.status._timers_at = 0.0  # a timer changed: drop the footer's cached line
             self._refresh_status()
             return
         if event == "graphic":
@@ -3893,9 +3903,12 @@ class HexielTUI(App):
         the step finishes."""
         if not self.chat.is_attached or self.chat._closing:
             return  # the window is closing (or not up yet): nothing to paint into
+        raw = self._stream_text
+        if self._stream_wid is not None and raw == self._painted_stream:
+            return  # no new text since the last paint
         display = self._display_text()
         if self._stream_wid is None:
-            if not self._stream_text:
+            if not raw:
                 return
             # construct with the text: an update() issued before the mount completes is silently
             # dropped by Textual
@@ -3906,24 +3919,59 @@ class HexielTUI(App):
         elif display != self._rendered_stream:
             self._stream_wid.update(display)
         self._rendered_stream = display
+        self._painted_stream = raw
 
-    LIVE_STREAM_CHARS = 16_000  # beyond this, live repaints show only the newest part
+    LIVE_STREAM_CHARS = 8_000  # beyond this, live repaints show only the newest part
     LIVE_STREAM_KEEP = (
-        10_000  # ... this much of it (reparse cost stays small every flush)
+        4_000  # ... this much of it (reparse cost stays small every flush)
+    )
+    STREAM_REDACT_MARGIN = (
+        4_096  # context redacted before the shown tail so a pattern is not cut in half
     )
     LIVE_PAINT_SECONDS = 0.3  # and at a slower cadence: half a screen a frame is plenty
 
     def _display_text(self) -> str:
-        """What the live Markdown shows right now: everything while short, tail + note when long."""
+        """What the live Markdown shows right now: everything while short, tail + note when long.
+
+        Only the displayed tail (plus a small line-aligned margin for redaction) is scrubbed when
+        the reply is long: redacting the whole accumulated stream on every live paint was the
+        typing lag on long responses."""
         from . import redact as redact_mod
 
-        text = redact_mod.for_display(self._stream_text, self.session.settings)
-        if len(text) <= self.LIVE_STREAM_CHARS:
-            return text
+        raw = self._stream_text
+        if len(raw) <= self.LIVE_STREAM_CHARS:
+            return redact_mod.for_display(raw, self.session.settings)
+        start = max(0, len(raw) - self.LIVE_STREAM_KEEP - self.STREAM_REDACT_MARGIN)
+        nl = raw.rfind("\n", 0, start)
+        if nl >= 0:
+            start = nl + 1
+        start = self._private_key_start(raw, start)
+        shown = redact_mod.for_display(raw[start:], self.session.settings)
+        if len(shown) > self.LIVE_STREAM_KEEP:
+            shown = shown[-self.LIVE_STREAM_KEEP :]
         return (
-            f"*… ~{len(text):,} characters so far — the full reply appears when this step finishes.*\n\n"
-            + text[-self.LIVE_STREAM_KEEP :]
+            f"*… ~{len(raw):,} characters so far — the full reply appears when this step finishes.*\n\n"
+            + shown
         )
+
+    def _private_key_start(self, raw: str, start: int) -> int:
+        """If `start` lands inside a PEM private-key block, move it back to that block's BEGIN so the
+        display redaction sees the whole block and hides it instead of exposing its body."""
+        if start <= 0:
+            return 0
+        segment = raw[start:]
+        for m in re.finditer(
+            r"-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----", segment
+        ):
+            if not re.search(
+                r"-----BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----",
+                segment[: m.start()],
+            ):
+                begin = raw.rfind("-----BEGIN ", 0, start + m.start())
+                if begin >= 0:
+                    return begin
+                break
+        return start
 
     def _flush_after(self) -> float:
         """Deltas merge at this interval. A long live repaint re-wraps the tail, so beyond the
@@ -3936,18 +3984,29 @@ class HexielTUI(App):
         if self._flush_timer is not None:
             self._flush_timer.stop()
             self._flush_timer = None
-        self._paint_stream()
-        header = self._stream_header
-        if self._stream_wid is not None:
-            from . import redact as redact_mod
+        from . import redact as redact_mod
 
-            wid, text = self._stream_wid, redact_mod.for_display(self._stream_text, self.session.settings)
+        raw = self._stream_text
+        text: str | None = None
+        if self._stream_wid is None and raw and self.chat.is_attached and not self.chat._closing:
+            # the step finished before any flush painted it: mount the full final reply directly
+            text = redact_mod.for_display(raw, self.session.settings)
+            self._stream_header = ResponseHeader(now_stamp())
+            self._stream_wid = Markdown(text, classes="assistant-msg")
+            self._rendered_stream = text
+            self._painted_stream = raw
+            self.chat.mount(self._stream_header)
+            self.chat.mount(self._stream_wid)
+        if self._stream_wid is not None:
+            wid = self._stream_wid
+            if text is None:
+                text = redact_mod.for_display(raw, self.session.settings)
             if not text:
                 if placeholder:
                     text = "*(empty response)*"
-                elif header is not None:
-                    header.display = False
-            elif text != self._rendered_stream or not wid.is_mounted:
+                elif self._stream_header is not None:
+                    self._stream_header.display = False
+            elif text != self._rendered_stream:
                 if wid.is_mounted:
                     wid.update(text)
                 else:  # still mounting: an immediate update would be dropped
@@ -3956,8 +4015,9 @@ class HexielTUI(App):
             self._stream_header = None
             self._stream_text = ""
             self._rendered_stream = ""
-        elif header is not None:
-            header.display = False
+            self._painted_stream = ""
+        elif self._stream_header is not None:
+            self._stream_header.display = False
             self._stream_header = None
         self._refresh_status()
 
@@ -3971,7 +4031,7 @@ class HexielTUI(App):
         if (
             self._stream_wid is not None
             and self._stream_text
-            and self._stream_text != self._rendered_stream
+            and self._stream_text != self._painted_stream
         ):
             self._paint_stream()  # safety net: a delta that arrives between paints
         self._timers_due()

@@ -275,6 +275,97 @@ def test_streamed_deltas_are_coalesced_into_one_paint(tmp_path):
     assert sources == ["chunk " * 50]
 
 
+def test_long_live_stream_only_redacts_the_displayed_tail(tmp_path, monkeypatch):
+    """Regression: every live paint used to run the display redactor over the whole accumulated reply,
+    blocking typing for 100s of ms on long streams. Only the shown tail (+ margin) is redacted now."""
+    from hexiel import redact as redact_mod
+
+    async def go():
+        app = make_app(tmp_path)
+        seen = []
+        original = redact_mod.for_display
+
+        def spy(text, settings=None):
+            seen.append(len(text))
+            return original(text, settings)
+
+        monkeypatch.setattr(redact_mod, "for_display", spy)
+        raw = ("ordinary line of streamed output\n" * 3000) + "DB_PASSWORD=hunter2\n"
+        app._stream_text = raw
+        shown = app._display_text()
+        return seen, shown, len(raw), app
+
+    seen, shown, total, app = run(go())
+    assert total > app.LIVE_STREAM_CHARS
+    assert seen and max(seen) <= app.LIVE_STREAM_KEEP + app.STREAM_REDACT_MARGIN + 100
+    assert "hunter2" not in shown and "<redacted>" in shown
+    assert f"~{total:,} characters so far" in shown
+
+
+def test_long_live_stream_hides_a_private_key_block_that_spans_the_tail_cut(tmp_path):
+    """The shown tail starts mid-text on a long stream; a PEM block that begins before the cut must
+    still be redacted whole instead of exposing its body."""
+    async def go():
+        app = make_app(tmp_path)
+        prefix = "ordinary line\n" * 900
+        body = ("SECRETKEYBODY" + "A" * 40 + "\n") * 200
+        begin = "-----BEGIN RSA " + "PRIVATE KEY-----\n"
+        end = "-----END RSA " + "PRIVATE KEY-----\n"
+        app._stream_text = prefix + begin + body + end
+        return app._display_text(), len(app._stream_text), app
+
+    shown, total, app = run(go())
+    assert total > app.LIVE_STREAM_CHARS
+    assert "<private key removed>" in shown and "SECRETKEYBODY" not in shown
+
+
+def test_the_status_tick_does_not_repaint_an_unchanged_long_stream(tmp_path):
+    async def go():
+        app = make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            paints = []
+            app._paint_stream = lambda: paints.append(1)
+            app._timers_due = lambda: None
+            app._wake_if_finished = lambda: None
+            app._refresh_status = lambda: None
+            app._stream_wid = object()
+            app._stream_text = "x" * 50_000
+            app._painted_stream = app._stream_text
+            app._tick()
+            unchanged = list(paints)
+            app._stream_text += "y"
+            app._tick()
+            return unchanged, list(paints)
+
+    unchanged, changed = run(go())
+    assert unchanged == [] and changed == [1]
+
+
+def test_the_status_footer_reuses_its_cached_timer_summary(tmp_path, monkeypatch):
+    from hexiel import timers
+
+    calls = []
+    original = timers.summary
+    monkeypatch.setattr(
+        timers, "summary", lambda session: (calls.append(1), original(session))[1]
+    )
+
+    async def go():
+        app = make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.status._timers_session = None
+            app.status._timers_at = 0.0
+            calls.clear()
+            for _ in range(5):
+                app._refresh_status()
+            await pilot.pause()
+        return len(calls)
+
+    assert run(go()) == 1
+
+
 def test_clipboard_save_image_roundtrip(tmp_path):
     from hexiel.clipboard import save_image
     from hexiel.tools import attach_images

@@ -373,7 +373,7 @@ def test_a_stuck_task_is_escalated_to_the_planner_model_once(env):
     ]
 
 
-def test_a_task_that_cannot_be_fixed_stops_the_plan_and_resume_continues(env):
+def test_a_task_that_cannot_be_fixed_stops_the_plan(env):
     s, providers, events, _, tmp = env
     s.settings.planner_profile = "local"  # nobody to escalate to
     providers["local"].never = {"b.txt"}
@@ -402,11 +402,8 @@ def test_a_task_that_cannot_be_fixed_stops_the_plan_and_resume_continues(env):
     plan = planner.latest_unfinished(str(tmp))
     assert plan.tasks[1].attempts == planner.DELEGATE_ATTEMPTS
     assert plan.tasks[2].status == "waiting"
-    # a user who fixes the cause can still continue by hand: resume gives every unfinished step its attempts back
-    providers["local"].never = set()
-    s.run_turn("/delegate resume")
-    assert (tmp / "b.txt").exists() and (tmp / "c.txt").exists()
-    assert "Plan complete: 3/3" in s.messages[-1]["content"]
+    assert "/delegate resume" not in text
+    assert not (tmp / "b.txt").exists() and not (tmp / "c.txt").exists()
 
 
 def test_declining_the_plan_runs_a_normal_turn_instead(env, monkeypatch):
@@ -514,7 +511,7 @@ def test_a_blocked_step_that_cannot_run_again_says_so_instead_of_offering_resume
     tmp_path, monkeypatch
 ):
     """A step blocked by a condition retrying cannot fix (its check would ask the user) ends the plan
-    with the reason — and the summary does not offer a resume that could not change anything."""
+    with the reason — and the summary does not offer a manual resume."""
     s, *_ = build_plan_session(tmp_path, monkeypatch)
     monkeypatch.setattr(planner, "_run_task", lambda se, p, t, tl, sy: False)
     s.settings.workers = 1
@@ -574,7 +571,13 @@ def test_auto_delegate_ask_can_be_declined_and_solo_skips_the_check(env, monkeyp
 def test_delegate_without_a_request_explains_usage(env):
     s, _, events, *_ = env
     s.run_turn("/delegate")
-    assert any("usage: /delegate" in n for n in notes(events))
+    shown = notes(events)
+    assert any("usage: /delegate" in n for n in shown)
+    assert "resume" not in "\n".join(shown)
+    from hexiel import commands
+
+    hint = next(a for n, a, _ in commands.BUILTIN if n == "delegate")
+    assert hint == "<request>"
 
 
 def test_the_worker_and_planner_models_come_from_settings(env):
@@ -633,9 +636,7 @@ def test_summary_is_a_markdown_list_with_short_details():
     text = planner.summary_text(plan, False)
     lines = text.splitlines()
     assert lines[0].startswith("Plan stopped: 1/2")
-    assert (
-        "/delegate resume" in lines[0]
-    )  # a manual retry could still get this one to pass
+    assert "/delegate resume" not in text
     bullets = [ln for ln in lines if ln.startswith("- ")]
     assert (
         bullets[0].startswith("- ✓ 1. first — Created")

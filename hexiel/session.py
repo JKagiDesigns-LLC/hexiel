@@ -1099,7 +1099,7 @@ class Session:
             if not (consult.strong_available(self) and consult.escalate(self, "you asked for the cloud model", steps=10 ** 6)):
                 self.on_event("note", "no stronger model is available — set a Planner model in /config; carrying on locally")
         if delegate_mode == "force" and not user_text:
-            self.on_event("note", "usage: /delegate <request>  — or /delegate resume to continue an unfinished plan")
+            self.on_event("note", "usage: /delegate <request>")
             self.on_event("turn_end")
             return
         images, notes = attach_images(user_text, self.cwd)

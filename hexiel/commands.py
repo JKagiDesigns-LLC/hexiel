@@ -86,7 +86,7 @@ BUILTIN = [
     ("auto", "[off|commits|all]", "auto-approve: cycle off / everything except git+svn commits / everything"),
     ("plan", "", "toggle plan mode: investigate and plan, change nothing"),
     ("mode", "[orchestrate|solo]", "orchestrate: the main model plans and hands jobs to subagents · solo: it does everything itself"),
-    ("delegate", "<request>|resume", "a strong model plans it, your worker model does each step (see /config for the models)"),
+    ("delegate", "<request>", "a strong model plans it, your worker model does each step (see /config for the models)"),
     ("solo", "<request>", "run this request normally, skipping the automatic big-task check"),
     ("cloud", "<request>", "answer this request with the cloud (planner) model instead of the local one"),
     ("undo", "", "revert the file changes hexiel made in its last turn"),

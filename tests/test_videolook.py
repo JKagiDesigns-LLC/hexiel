@@ -3,6 +3,7 @@
 Real ffmpeg, tiny generated clips, no network and no model. The speech-to-text engine is optional, so
 that path is checked with a fake engine rather than skipped silently."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -272,7 +273,15 @@ def test_unknown_op_lists_the_ops(tmp_path):
 def test_sound_profile_and_silence_cut(tmp_path):
     clip = talking_clip(tmp_path)
     text, _ = run(tmp_path, op="sound", path=str(clip))
-    assert "sound: aac" in text and "silence:" in text and "33%" in text
+    assert "sound: aac" in text and "silence:" in text
+    # The clip is 2 s of silence in 6 s -> 33.3%, which sits exactly on the
+    # rounding boundary: ffmpeg versions differ by a hundredth in what
+    # silencedetect reports, and the code rounds to 2 dp before printing
+    # (`silence_share` -> `*100:.0f`), so 33 and 34 are both correct. Assert the
+    # real property - a third of this clip is silent - not one version's digit.
+    pct = re.search(r"silence: (\d+)% of the clip", text)
+    assert pct, text
+    assert 32 <= int(pct.group(1)) <= 35, text
     text, outputs = run(tmp_path, op="sound", path=str(clip), trim=True)
     assert outputs and outputs[0].name == "talk-nosilence.mp4"
     assert "cut 1 silent span(s)" in text and "0:06 →" in text

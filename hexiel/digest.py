@@ -296,7 +296,6 @@ def describe(session, payload: dict, question: str = "") -> str:
     """What a vision-capable model sees in one image payload ({media_type, data}), as text — so a text-only
     model can work from screenshots. The model roster comes from [tool_models] describe_image (or "vision"):
     a local vision model first, cloud vision models after. Raises when every candidate fails."""
-    import base64
     import os
     import time as _time
 
@@ -334,7 +333,6 @@ def describe(session, payload: dict, question: str = "") -> str:
             "or name a local one under [tool_models] describe_image)",
         )
     words = max(120, int(int(rule.get("max_tokens") or 400) * 0.7))
-    data = base64.b64decode(payload["data"])
     ask = (
         f"{question}\n\n(Describe the image per your instructions.)"
         if question.strip()

@@ -83,8 +83,8 @@ def test_refresh_replaces_adds_and_deletes(tmp_path):
     tools_dir = tmp_path / ".hexiel/tools"
     tools_dir.mkdir(parents=True)
     (tools_dir / "one.py").write_text(
-        f'def run(args, ctx):\n    return "v1"\nTOOLS = [{{"name": "one", "description": "d", '
-        f'"parameters": {{}}, "run": run}}]\n')
+        'def run(args, ctx):\n    return "v1"\nTOOLS = [{"name": "one", "description": "d", '
+        '"parameters": {}, "run": run}]\n')
     assert ct.refresh(fake) is True
     assert [t.name for t in fake.tools] == ["bash", "one"]
     assert fake.tools[-1].run({}, None) == "v1"        # str results are allowed (contract)
@@ -94,8 +94,8 @@ def test_refresh_replaces_adds_and_deletes(tmp_path):
 
     # same file, new content: replaced in place
     (tools_dir / "one.py").write_text(
-        f'def run(args, ctx):\n    return "v2"\nTOOLS = [{{"name": "one", "description": "d2", '
-        f'"parameters": {{}}, "run": run}}]\n')
+        'def run(args, ctx):\n    return "v2"\nTOOLS = [{"name": "one", "description": "d2", '
+        '"parameters": {}, "run": run}]\n')
     assert ct.refresh(fake) is True
     assert [t.name for t in fake.tools] == ["bash", "one"]
     assert fake.tools[-1].run({}, None) == "v2"

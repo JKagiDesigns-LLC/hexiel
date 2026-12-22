@@ -14,7 +14,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hexiel.config import load_config
 from hexiel.session import Session
 from hexiel.tooling import Toolchain
 from hexiel.tools import ToolContext, build_tools

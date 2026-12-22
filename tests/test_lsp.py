@@ -1,8 +1,6 @@
 """LSP support, tested against a tiny fake language server (a Python script speaking JSON-RPC over stdio)."""
-import json
 import sys
 import textwrap
-from pathlib import Path
 
 import pytest
 
@@ -202,7 +200,7 @@ def test_install_asks_first_and_runs_the_exact_command(tmp_path, monkeypatch):
 
     text, err = lsp.install_server(spec, lambda d: asked.append(d) or True, popen=popen)
     assert not err and "installed fakels" in text
-    assert asked == [f"install the fakels language server: pm install fakels"]       # first available manager, shown verbatim
+    assert asked == ["install the fakels language server: pm install fakels"]       # first available manager, shown verbatim
     assert ran[0][1:] == ["install", "fakels"] and ran[0][0].endswith("/pm")
 
 

@@ -22,10 +22,8 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
-from pathlib import Path
 
 MODE = "off"                      # "off" | "safe" | "container" — set at boot from [settings]
 IMAGE = ""                        # sandbox = "container": the image to run commands in

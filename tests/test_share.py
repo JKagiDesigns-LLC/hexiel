@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from hexiel import share
-from hexiel.session import ENV_MARK, STEERING_NOTE
+from hexiel.session import STEERING_NOTE
 
 
 def msg(role: str, content: str, **extra) -> dict:
@@ -110,10 +110,7 @@ def test_export_writes_where_asked(tmp_path):
 
 def test_cmd_share_tui(tmp_path):
     """The /slash command in the TUI writes the file (or a custom target) and notes the path."""
-    from hexiel.config import ModelConfig, Settings
-    from hexiel.session import Session
     from tests.test_tui import make_app, run
-    import asyncio
 
     async def go():
         app = make_app(tmp_path)

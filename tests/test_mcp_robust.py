@@ -1,11 +1,8 @@
 """MCP robustness: a server that dies or hangs is restarted and retried once (backed off after),
 per-server call timeouts are honored from config, and a bad timeout value can't disable a server."""
 
-import json
-import subprocess
 import sys
 import textwrap
-import threading
 import time
 from pathlib import Path
 
@@ -13,8 +10,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hexiel.mcp_client import (MCPError, RESTART_COOLDOWN, Server, ServerConfig,
-                               _from_entry, start_servers)  # start_servers used by callers of these tools
+from hexiel.mcp_client import (MCPError, Server, ServerConfig,
+                               _from_entry)  # start_servers used by callers of these tools
 
 SLOW_SERVER = textwrap.dedent(r'''
     import json, sys

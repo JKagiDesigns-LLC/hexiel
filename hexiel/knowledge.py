@@ -17,7 +17,6 @@ is the standing library shared by all projects.
 """
 
 import contextlib
-import json
 import os
 import re
 import sqlite3

@@ -5,7 +5,7 @@ description = "Source-available AI coding agent for the terminal and browser —
 readme = "README.md"
 license = "LicenseRef-GPL-3.0-with-Commons-Clause"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 keywords = ["ai", "coding-agent", "ai-coding-assistant", "llm", "ollama", "local-llm",
             "terminal", "tui", "cli", "claude-code-alternative", "opencode-alternative",
             "anthropic", "openai", "qwen", "agent", "developer-tools", "self-hosted"]
@@ -68,3 +68,32 @@ build-backend = "setuptools.build_meta"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# The linter gate. The codebase is written for python 3.12 (nested same-quote f-strings and backslash
+# escapes inside f-strings in hexiel/share.py and hexiel/tui.py), matching CI (python:3.12) and the
+# nightly venv — so the target must be py312 or ruff cannot parse those files.
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+# E/F/W are the pycodestyle + pyflakes core: real errors (undefined names, shadowed definitions,
+# unused imports), not style preference. The reformatting families the codebase predates (I001 import
+# sorting, S110 try/except/pass, PLW1510 explicit check=, BLE001 blind except) are deliberately not
+# enabled; enabling them is a separate, behaviour-touching refactor.
+select = ["E", "F", "W"]
+# E402: modules deliberately insert sys.path before importing hexiel in tests/bench.
+# E501: handled by line-length above (>120 is still a finding, so a genuinely over-long line is
+#       caught); the long-description strings are intentionally long.
+# E741: `l`/`I`/`O` short names appear in maths and image code.
+# E731/E702: lambdas and one-line semicolons are used throughout for dense tables.
+ignore = ["E402", "E501", "E741", "E731", "E702"]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest discovers a fixture by the name it was imported as, so `env` must be importable under that
+# exact name while every test also takes it as a parameter (F811). See tests/test_availability.py.
+"tests/test_availability.py" = ["F811"]
+# The pre-commit hook and CI run the real gates (secret scan, bandit, pytest); these scripts are
+# helpers and are not part of the installed package.
+"bench/*" = ["F841", "EXE001"]
+

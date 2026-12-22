@@ -16,7 +16,6 @@ os.environ["HEXIEL_NO_REPORTS"] = "1"
 def _mk(session_kwargs: dict, messages: list[dict], cwd: str | None = None):
     from hexiel.config import ModelConfig, Settings
     from hexiel.session import Session
-    from hexiel.tooling import Toolchain
     session = Session(ModelConfig(name="gmktec", provider="openai", model="qwen3.6:35b-a3b-coding",
                                   base_url="http://127.0.0.1:11434/v1", context_window=200_000),
                       Settings(), cwd=cwd or str(Path.home() / "hexiel"),
@@ -148,7 +147,6 @@ async def rules_shot(out: Path) -> None:
     async with app.run_test(size=(120, 34)) as pilot:
         await pilot.pause(0.3)
         names = ", ".join(s.label for s in srcs)
-        note = "".join(notes) if notes else ""
         summary = ins.import_sources(str(proj), srcs, "ignore", say=lambda *a: None)
         app.add_note(f"🧭 imported rules from {len(srcs)} harness files: {names}")
         app.add_note(f"   split into {summary['topics']} topic files in .hexiel/instructions/ "

@@ -3,11 +3,9 @@ call carries its own error result (its siblings survive), and anything needing a
 writing files keeps the sequential UI contract."""
 
 import sys
-import threading
 import time
 from pathlib import Path
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

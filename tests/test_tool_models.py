@@ -326,7 +326,8 @@ def test_a_cached_digest_remembers_who_wrote_it(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- describe_image (a vision model for a text-only one)
 
 def _png(tmp_path):
-    import base64, zlib, struct
+    import zlib
+    import struct
     def chunk(tag, body):
         return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
     ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
@@ -341,7 +342,6 @@ def test_describe_image_asks_a_vision_model_and_returns_text(tmp_path, monkeypat
     s, calls, events = session_with(tmp_path, monkeypatch, {"describe_image": {"models": ["small"], "max_tokens": 300}},
                                    summary="a 2x2 red rectangle")
     path, _bytes = _png(tmp_path)
-    from hexiel.tools import ToolContext
     tool = next(t for t in s.tools if t.name == "describe_image")
     out = tool.run({"path": str(path)}, s.tool_ctx)
     assert not out.is_error, out.text
@@ -353,7 +353,6 @@ def test_describe_image_asks_a_vision_model_and_returns_text(tmp_path, monkeypat
 
 
 def test_describe_image_falls_through_the_roster(tmp_path, monkeypatch):
-    import pytest as _pytest
     s, calls, events = session_with(tmp_path, monkeypatch, {"describe_image": {"models": ["missing", "small"]}},
                                    summary="second model answered")
     path, _bytes = _png(tmp_path)

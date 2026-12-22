@@ -9,7 +9,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hexiel import llm
 from hexiel import session as session_mod
 from hexiel.session import CACHE_TTL, IDLE_COMPACT_MARGIN, IDLE_COMPACT_MIN_TOKENS, Session
 from hexiel.config import ModelConfig, Settings

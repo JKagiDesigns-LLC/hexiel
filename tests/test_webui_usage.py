@@ -2,7 +2,6 @@
 account balances, the accounts hexiel is skipping right now, and the session's context use."""
 
 import asyncio
-import json
 import sys
 from pathlib import Path
 

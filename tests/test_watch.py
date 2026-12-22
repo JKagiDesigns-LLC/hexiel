@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from hexiel.watch import Watcher, comment_markers, TICK
+from hexiel.watch import Watcher, comment_markers
 
 
 def test_comment_markers_across_languages():

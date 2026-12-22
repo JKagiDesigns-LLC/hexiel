@@ -13,7 +13,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hexiel import auth, discover, setup
-from hexiel.config import ModelConfig, Settings
 
 
 @pytest.fixture

@@ -18,7 +18,7 @@ from . import skills as skills_mod
 from . import todo as todo_mod
 from .config import load_config
 from .session import Session
-from .tooling import Toolchain, detect_toolchain, toolchain_section
+from .tooling import detect_toolchain, toolchain_section
 from .tools import ToolContext, build_tools
 
 

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ["HEXIEL_NO_REPORTS"] = "1"
 import hexiel  # noqa: E402
 from hexiel import tools  # noqa: E402
-from hexiel.tooling import ContainerRuntime, Toolchain, detect_toolchain  # noqa: E402
+from hexiel.tooling import Toolchain, detect_toolchain  # noqa: E402
 from screenshot_170 import _shot  # noqa: E402
 
 

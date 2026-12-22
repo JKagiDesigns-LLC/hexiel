@@ -8,6 +8,7 @@ The server shares the same Session object the TUI uses, so `hexiel serve` and
 
 import asyncio
 import os
+import queue
 import random
 import re
 import sys
@@ -165,7 +166,7 @@ class WebState:
         self.approvals: dict[int, dict] = {}  # id -> {"event": Event, "verdict": str}
         self.lock = threading.Lock()
         self.busy = False
-        self.queue: "queue.Queue[bytes]" = __import__("queue").Queue()
+        self.queue: "queue.Queue[bytes]" = queue.Queue()
         # What a view that joins mid-turn missed: the live frames since the turn's user message (notes, plan
         # steps, helper tool calls and the reply being written are not in session.messages until the turn ends).
         self.turn_base: int | None = None

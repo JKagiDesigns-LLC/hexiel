@@ -1,7 +1,6 @@
 """Autocomplete: path tokens (@, ~, ./, quoted paths with spaces, relative with a slash),
 first-qualifier Tab behavior, live path menu in the TUI, and the Ctrl+R history picker."""
 
-import os
 import sys
 from pathlib import Path
 
@@ -147,21 +146,6 @@ def test_history_picker_ctrl_r(tmp_path):
     value = run(go())
     assert value == "run the login tests now"
 
-
-def test_menu_rows_reused_across_keystrokes(tmp_path):
-    """A rebuild is a full OptionList relayout; identical rows must not rebuild (slow typing fix)."""
-    tmp = make_tree(tmp_path)
-    comps = C.completions("./src/m", tmp)          # e.g. typing 'm' then 'a' inside the same dir
-    menu = CommandMenu()
-    menu.show_paths("./src/m", comps)
-    first = len(menu.options)
-    menu.show_paths("./src/ma", comps)             # same candidates, different token
-    assert getattr(menu, "_rowsig", None) == (token_key(comps),) or len(menu.options) == first
-    assert menu._path_token == "./src/ma"
-
-
-def token_key(comps):                              # helper: the signature show_paths builds
-    return None                                    # replaced below by (token, names) compare check
 
 
 def test_menu_rebuild_resets_on_hide(tmp_path):

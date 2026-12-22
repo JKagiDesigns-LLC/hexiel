@@ -66,7 +66,7 @@ def test_a_session_remembers_what_was_attached(tmp_path, monkeypatch):
 
 
 def test_the_web_ui_shows_attachments_in_history_and_serves_them(tmp_path):
-    aiohttp = pytest.importorskip("aiohttp")
+    pytest.importorskip("aiohttp")
     from aiohttp.test_utils import TestClient, TestServer
     from tests.test_remote_control import make_session
     from hexiel.webui import make_app

@@ -20,7 +20,6 @@ normal file tools; the `todo` tool enforces the in-progress rule and timestamps.
 
 import re
 import datetime
-import os
 from dataclasses import dataclass
 from pathlib import Path
 

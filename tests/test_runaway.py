@@ -5,11 +5,9 @@ message instead of grinding until the timeouts."""
 import sys
 from pathlib import Path
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hexiel import consult
 from hexiel.session import Session
 from hexiel.config import ModelConfig, Settings
 from hexiel.tools import ToolDef, ToolResult, ToolContext

@@ -2,9 +2,7 @@
 
 import sys
 from io import StringIO
-from pathlib import Path
 
-import pytest
 
 from hexiel import remote
 from hexiel.doctor import wizard

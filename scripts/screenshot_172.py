@@ -72,8 +72,8 @@ def reliability_shot() -> None:
         return ws.frames
     lines += ["local web UI unreachable when the phone opens a chat — the tunnel replies:",
               f"  {asyncio.run(go())}   (1.7.1: nothing; the phone's messages were silently dropped)", "",
-              f"relay closes at once: retry delays 1, 2, 4, 8 … s (1.7.1: every 1 s); "
-              f"slash commands from the phone run off the event loop", "",
+              "relay closes at once: retry delays 1, 2, 4, 8 … s (1.7.1: every 1 s); "
+              "slash commands from the phone run off the event loop", "",
               "shell commands get stdin=/dev/null instead of the TUI's terminal"]
     _shot("remote-reliability", f"hexiel {hexiel.__version__} — passwords, tunnel and commands don't hang", lines)
 

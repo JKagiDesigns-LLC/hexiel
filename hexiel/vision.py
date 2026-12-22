@@ -629,7 +629,6 @@ def pdf_text(
 
 def read_picture(data: bytes, session=None, question: str = "") -> tuple[str, str]:
     """(how, text) for an image: a vision model when a session can reach one, else OCR, else the image card."""
-    import base64
 
     if session is not None:
         try:

@@ -1,7 +1,6 @@
 """Plain-language errors (0.9.2): a provider reply, a dead server or a crash becomes one sentence with the fix;
 the budget hard stop refuses cloud requests past stop_at and falls back; the web Setup/Health endpoints."""
 
-import json
 import sys
 import time
 from pathlib import Path

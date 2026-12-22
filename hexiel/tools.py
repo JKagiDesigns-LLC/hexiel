@@ -2479,13 +2479,15 @@ def _todo(args: dict, ctx: ToolContext) -> ToolResult:
 
 
 def _gitlab_mr(args: dict, ctx: ToolContext) -> ToolResult:
+    import json as json_mod
+
     from . import gitlab as gitlab_mod
 
     action = args.get("action", "status")
     try:
         if action == "status":
             mr = gitlab_mod.mr_status(ctx.cwd, int(args["mr_iid"]))
-            return text_result(json.dumps(mr, indent=2))
+            return text_result(json_mod.dumps(mr, indent=2))
         if action == "propose":
             result = gitlab_mod.propose_change(
                 ctx.cwd,
@@ -2720,7 +2722,7 @@ def henv_tool() -> ToolDef:
 
     return ToolDef(
         "henv",
-        "Persistent named environments (\"hexiel env\") for an OS/kernel this host lacks: "
+        'Persistent named environments ("hexiel env") for an OS/kernel this host lacks: '
         "kind='linux' is a lightweight container (image, default ubuntu:24.04) with the project at "
         "/work and a persistent /root home; kind='windows' is a real Windows 11 VM "
         "(dockur/windows, version 10/11/2022; needs native Linux Docker + /dev/kvm, or "
@@ -2761,10 +2763,11 @@ def henv_tool() -> ToolDef:
 
 
 def build_tools(chain: Toolchain) -> list[ToolDef]:
+    from . import sandbox as sandbox_mod
     from .config import load_config
 
     try:
-        sandbox.apply(
+        sandbox_mod.apply(
             load_config().settings
         )  # [settings].sandbox (opt-in) wired before any shell runs
     except Exception:  # noqa: BLE001 - a bad config must not kill the build

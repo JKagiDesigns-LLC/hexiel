@@ -7,8 +7,6 @@ so): the protocol and the message passing are what is being shown, not a model's
 
 from __future__ import annotations
 
-import base64
-import io
 import json
 import os
 import subprocess
@@ -171,7 +169,7 @@ def acp() -> None:
         {"role": "assistant", "content": "Changed `a - b` to `a + b` in add()."}]
     ed, _, _ = t.make(d, mp, replies, tools=tools)
     log = []
-    orig_send, orig_read = ed._send, None
+    orig_send = ed._send
 
     def send(msg):
         log.append(("editor → hexiel", msg))

@@ -166,7 +166,7 @@ def test_dropped_reply_recovers_on_its_own_when_unattended(tmp_path, monkeypatch
     s, events = make(tmp_path, monkeypatch, [{"role": "assistant", "content": ""},
                                              {"role": "assistant", "content": "back on track"}])
     s._provider_error = None
-    orig = Session._stream_assistant
+    Session._stream_assistant                 # captured for monkeypatch below
     calls = []
 
     def flaky(self, provider, tool_defs):

@@ -77,7 +77,7 @@ def test_watch_restarts_only_once_idle(monkeypatch):
         await asyncio.sleep(0.05)
         return task
     # relaunch raises inside the loop's try: the watcher swallows it and keeps going, so check what it said
-    task = asyncio.run(_run_briefly(go))
+    asyncio.run(_run_briefly(go))
     assert said == ["restarting into hexiel 1.7.2"]
 
 

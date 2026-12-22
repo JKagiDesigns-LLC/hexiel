@@ -75,7 +75,7 @@ def test_list_find_remove_cleans_our_branch(tmp_path):
 def test_remove_survives_a_foreign_branch(tmp_path):
     cwd = repo(tmp_path)
     subprocess.run(["git", "branch", "user/thing"], cwd=cwd, check=True)
-    w = wt.create(cwd, "thing2", branch="user/thing")
+    wt.create(cwd, "thing2", branch="user/thing")
     note = wt.remove(cwd, "thing2")
     assert "worktree" in note and "branch" not in note         # a user branch survives
 
@@ -90,7 +90,7 @@ def test_worktree_post_setup_hook_fires_in_the_worktree(tmp_path):
     hooks = hooks_mod.load(cwd)
     assert hooks and hooks[0].event == "WorktreePostSetup"
     notes = []
-    w = wt.create(cwd, "hooked", hooks=hooks, session_id="sess1", on_note=notes.append)
+    wt.create(cwd, "hooked", hooks=hooks, session_id="sess1", on_note=notes.append)
     assert any("post-setup ran in wt" in n for n in notes), notes
 
 
@@ -284,7 +284,7 @@ def test_headless_runs_inside_the_worktree(tmp_path, monkeypatch):
 
 def test_cmd_wt_lists_creates_and_opens(tmp_path):
     from tests.test_tui import make_app, run
-    cwd = repo(tmp_path)
+    repo(tmp_path)                 # build the fixture repo (the tests below drive the app, not cwd)
 
     async def go():
         app = make_app(tmp_path)

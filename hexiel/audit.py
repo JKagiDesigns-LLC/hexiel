@@ -60,7 +60,6 @@ def analyze(messages: list[dict], keep_recent: int = KEEP_RECENT) -> dict:
     repeats = repeat_tokens = 0
     carry = masked_carry = refetch = masked_n = 0
     masked_at: dict[str, int] = {}
-    req_index = {r: n for n, r in enumerate(requests)}
     for i, m in enumerate(messages):
         if m.get("role") != "tool":
             continue

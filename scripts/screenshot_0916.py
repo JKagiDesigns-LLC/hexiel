@@ -59,7 +59,6 @@ def upload_shot() -> None:
                     body = await r.json()
                     rows.append(f"  POST /api/paste-image  {name:<22} {size:>7} bytes  ->  {r.status}  saved as {body.get('name')}")
         asyncio.run(go())
-        saved = sorted(p.name for p in (Path(d) / ".hexiel" / "pastes").iterdir())
     lines = [f"hexiel {hexiel.__version__} — the endpoint the phone app's attach button uploads to (through the relay tunnel)", "",
              "Before 0.9.15 only png/jpeg/webp/gif/pdf were accepted; anything else was a 400.", "", *rows, "",
              "Saved in the project (never executed); the message then carries:", "  (attached file: <path>)   — the agent reads it with its file tools",

@@ -651,7 +651,7 @@ def contact_sheet(cands: list[dict], title: str, out: Path, winner: int | None, 
             d.rectangle([x - 4, y - 4, x + cell + 4, y + cell + 4], outline=(16, 150, 72), width=5)
         score = f"{c['score']:.1f}/10" if c.get("score") is not None else "not scored"
         label = f"#{c.get('index', k + 1)}  {score}" + ("   ★ winner" if win else "") + \
-                (f"   (refined)" if c.get("round") == 2 else "")
+                ("   (refined)" if c.get("round") == 2 else "")
         d.text((x, y + cell + 8), label, font=big, fill=(16, 120, 60) if win else (40, 40, 40))
         sub = c.get("label") or c.get("critique")
         if sub:

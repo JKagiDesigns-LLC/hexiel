@@ -1,7 +1,6 @@
 """#41 CI runner mode — context collection from GitLab pipeline env, read-only
 session construction, prompt assembly, and the comment-back route."""
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -61,7 +60,6 @@ def test_commit_prompt_mentions_the_sha(tmp_path, monkeypatch):
          CI_PROJECT_ID="9", CI_COMMIT_SHA="deadbeef1234", HEXIEL_GITLAB_TOKEN="glpat-t")
     monkeypatch.setattr("subprocess.run",
                         lambda *a, **k: subprocess.CompletedProcess([], 0, "diffbody", ""))
-    import httpx
 
     class FakeResponse:
         status_code = 404
@@ -154,7 +152,6 @@ def test_ci_end_to_end_is_readonly_headless(tmp_path, monkeypatch):
     from hexiel import config as config_mod
     config_mod.CONFIG_FILE.write_text(
         '[settings]\n[models.m]\nprovider = "openai"\nmodel = "m"\nbase_url = ""\n')
-    import dataclasses
     from hexiel.main import build_session
     session = build_session(str(tmp_path), "m", readonly_only=True)
     writeish = [t.name for t in session.tools if not t.readonly]
@@ -165,7 +162,8 @@ def test_ci_end_to_end_is_readonly_headless(tmp_path, monkeypatch):
 
 def test_docs_snippet_exists_for_the_job(monkeypatch):
     from hexiel import main as main_mod
-    import io, contextlib
+    import io
+    import contextlib
     buf = io.StringIO()
     monkeypatch.setattr(sys, "argv", ["hexiel", "--help"])
     try:

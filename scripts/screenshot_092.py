@@ -216,7 +216,7 @@ async def vision(out: Path) -> None:
     """A screenshot attached while a text-only model (qwen3-coder) is active: hexiel asks a vision model and the
     description goes into the message; with no vision model at all, tesseract reads the text."""
     import base64
-    from hexiel import digest, vision as vision_mod, planner
+    from hexiel import digest, vision as vision_mod
     from hexiel.config import ModelConfig
     s = _session(SCRATCH / "shop", "qwen-local")
     s.model_config = ModelConfig(name="qwen-local", provider="openai", model="qwen3-coder:30b",
@@ -229,11 +229,10 @@ async def vision(out: Path) -> None:
     s.__dict__["_turn_request"] = "why did hexiel not answer my request?"
     notes = []
     s.on_event = lambda e, *p, **k: notes.append(p[0]) if e == "note" and p else None
-    real = True
     try:
         vision_mod.describe_history(s)
     except Exception:  # noqa: BLE001
-        real = False
+        pass
     lines = [f"active model: qwen-local (qwen3-coder:30b) — sees images: {vision_mod.sees_images(s.model_config)}",
              f"[tool_models] describe_image roster: {digest.rules(s.settings).get('describe_image', {}).get('models') or ['gemma4', 'anthropic-sonnet']}",
              ""] + [f"note: {n}" for n in notes] + ["", "message the model receives:"]
@@ -272,8 +271,6 @@ async def condense(out: Path) -> None:
 
 
 async def context(out: Path) -> None:
-    from hexiel import brief
-    from hexiel.session import Session
     s = _session(REPO)
     first = {"role": "user", "content": "fix the flaky steering test"}
     s.messages.append(first)

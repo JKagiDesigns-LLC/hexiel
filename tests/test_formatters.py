@@ -1,7 +1,6 @@
 """#39 formatter + AST-aware editing — format-on-write through the real ruff, the
 format=false escape hatch, settings toggles, and whitespace-equivalent edit anchors."""
 
-import subprocess
 
 import pytest
 import sys
@@ -88,9 +87,6 @@ def test_format_on_write_real_ruff(tmp_path, monkeypatch):
 
 def test_formatter_off_in_config(tmp_path, monkeypatch):
     from hexiel import config as config_mod
-    from hexiel import tools as tools_mod
-    from hexiel.config import ModelConfig, Settings
-    from hexiel.session import Session
     tools = {t.name: t for t in build_tools(Toolchain())}
     p = _py(tmp_path, "off.py")
     config_mod.CONFIG_FILE.write_text('settings.formatter = "off"\n'

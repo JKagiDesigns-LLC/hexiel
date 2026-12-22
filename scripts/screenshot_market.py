@@ -1,6 +1,10 @@
 """Evidence screenshot: /marketplace in the terminal UI lists the built-in starter skills.
     .venv/bin/python scripts/screenshot_market.py OUT_DIR"""
-import asyncio, os, subprocess, sys, tempfile
+import asyncio
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))

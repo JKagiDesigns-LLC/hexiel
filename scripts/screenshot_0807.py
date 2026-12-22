@@ -145,7 +145,7 @@ async def sandbox_shot(out: Path) -> None:
                       Settings(), cwd=str(project), tools=tools, system_prompt="t")
     session.bind_tool_ctx(ToolContext(cwd=str(project), chain=Toolchain()))
     session.auto_approve = True
-    outside = session._execute_tool or None
+    session._execute_tool                     # present on the session; the snippet below runs without it
     results = []
     for cid, cmd in (("s1", "echo trying to write over /usr/share > /usr/share/touch-me.txt"),
                      ("s2", "echo deploy > deployed.txt && cat deployed.txt")):

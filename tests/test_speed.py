@@ -1,6 +1,5 @@
 """0.8.5 speed work: stable prompt prefix, Ollama resident models, /context metering."""
 
-import os
 import sys
 from pathlib import Path
 

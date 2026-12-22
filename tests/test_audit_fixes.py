@@ -101,7 +101,6 @@ def test_a_deny_rule_catches_the_command_anywhere_in_the_line(command):
 
 
 # ------------------------------------------------------------------ tool execution
-import time as _time
 from hexiel.config import ModelConfig
 from hexiel.tooling import Toolchain
 from hexiel import tools as tools_mod
@@ -206,7 +205,7 @@ def test_tick_does_not_undo_jobs_added_or_removed_while_it_runs(tmp_path, monkey
     import datetime
     from hexiel import jobs
     monkeypatch.setenv("HEXIEL_DATA", str(tmp_path))
-    a = jobs.add("a", "* * * * *", "p", str(tmp_path))
+    jobs.add("a", "* * * * *", "p", str(tmp_path))
     b = jobs.add("b", "* * * * *", "p", str(tmp_path))
     seen = []
 
@@ -300,7 +299,6 @@ def test_parallel_tool_results_stay_contiguous_when_one_returns_an_image():
 
 
 def test_delegate_resume_is_not_a_special_command(monkeypatch):
-    from hexiel import planner
     from hexiel.session import ENV_MARK
     called = []
     class S:

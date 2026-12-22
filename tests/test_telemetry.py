@@ -2,8 +2,6 @@
 
 import json
 import time
-from pathlib import Path
-from unittest.mock import patch
 
 import httpx
 import pytest

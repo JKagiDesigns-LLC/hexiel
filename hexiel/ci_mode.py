@@ -14,8 +14,6 @@ failing the job — the findings still went to stdout.
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
 
 GITLAB_CI = "GITLAB_CI"                        # set inside every GitLab pipeline job
 
@@ -143,7 +141,6 @@ def report(ctx: dict, body: str) -> str:
     where = "stdout only"
     if ctx["kind"] not in ("mr", "commit"):
         return where
-    note_ctx = dict(ctx)
     try:
         if ctx["kind"] == "mr":
             url = f"{_project_api(ctx)}/merge_requests/{ctx['iid']}/notes"

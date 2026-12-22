@@ -101,9 +101,6 @@ def test_broken_plugin_does_not_kill_discovery(tmp_path):
 
 
 def test_private_and_lifecycle_methods_skipped():
-    from hexiel.tools import ToolDef
-    import types
-    namespace = {"__annotations__": {}}
     class Tools:
         def startup(self) -> None:
             """lifecycle"""

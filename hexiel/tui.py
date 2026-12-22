@@ -22,7 +22,6 @@ from textual.widgets.text_area import Selection
 
 from . import leaks
 from . import memory as memory_mod
-from . import skills as skills_mod
 from .session import STEERING_NOTE, strip_env_note
 
 ACCENT = "#c8b6ff"
@@ -1113,7 +1112,7 @@ class ToolLine(Static):
         ][:4]
         body = ""
         if lines:
-            body = "\n     [dim]⎿[/] " + f"\n       ".join(lines)
+            body = "\n     [dim]⎿[/] " + "\n       ".join(lines)
         if call and not is_error:
             try:
                 from . import highlight
@@ -1125,7 +1124,7 @@ class ToolLine(Static):
             except Exception:  # noqa: BLE001 - colour is a nicety; never lose the result over it
                 coloured = None
             if coloured:
-                body = "\n     [dim]⎿[/] " + f"\n       ".join(
+                body = "\n     [dim]⎿[/] " + "\n       ".join(
                     ln[:400] for ln in coloured
                 )
         self.update(f"  [{colour}]{bullet}[/] {self._label(short)}{took}{body}")
@@ -2817,7 +2816,6 @@ class HexielTUI(App):
         except Exception as exc:  # noqa: BLE001 - a bad path/arg must not break the chat
             self.add_note(f"could not write the transcript: {exc!r}")
             return
-        from .config import home_data_dir
 
         where = str(path)
         home = str(Path.home())
@@ -4315,7 +4313,7 @@ class HexielTUI(App):
         incidents = heal_mod.unhealed(self.session.cwd)
         self.add_note(
             f"🔧 self-heal: {len(incidents)} recorded incident(s)"
-            + (f" + your report" if arg.strip() else "")
+            + (" + your report" if arg.strip() else "")
             + " — preparing an isolated copy of hexiel's source…"
         )
         original = self.session

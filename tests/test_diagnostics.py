@@ -3,14 +3,13 @@ read-only `diagnostics` tool, and the note appended to write/edit results."""
 
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from hexiel import diagnostics as D
-from hexiel.tools import Toolchain, ToolContext, build_tools, text_result
+from hexiel.tools import Toolchain, ToolContext, build_tools
 
 
 def make_ctx(tmp_path: Path) -> ToolContext:

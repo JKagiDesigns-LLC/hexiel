@@ -138,7 +138,7 @@ async def knowledge_shot(out: Path) -> None:
     message = "write a @Before hook that resets the cart, and model the cart line as a record Point-style value"
     note = knowledge.auto_context(str(project), message)
     stats = knowledge.auto_stats()
-    lines = [f"$ cd orders && hexiel", "",
+    lines = ["$ cd orders && hexiel", "",
              "# Knowledge library (from the system prompt)",
              *[l for l in knowledge.prompt_section(str(project)).splitlines() if l.startswith(("Topics", "This project"))],
              "", f"❯ {message}", "",
@@ -160,7 +160,6 @@ async def doctor_shot(out: Path) -> None:
 
 async def web_spend_shot(out: Path) -> None:
     """The same budget block in the browser UI sidebar (served page, headless Chromium)."""
-    import threading
     from aiohttp import web
     from hexiel import webui
     _fake_remote(378.38, 0.0, 1.57, 300.0)

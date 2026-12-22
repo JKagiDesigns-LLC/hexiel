@@ -243,7 +243,7 @@ class _Progress:
         if kind == "thinking":
             if not self.thinking:
                 self._newline()
-                self._add(f"~ thinking…\n")
+                self._add("~ thinking…\n")
             self.thinking += str(args[0]) if args else ""
             return self.maybe()
         if self.thinking:                          # the thought ended: keep a short trace of it

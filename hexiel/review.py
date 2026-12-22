@@ -11,7 +11,6 @@ files. It never says a change is "good": it says what a reviewer should look at 
 
 from __future__ import annotations
 
-import re
 import subprocess
 from pathlib import Path
 

@@ -5,7 +5,6 @@ the machine. It saves the model the usual opening round of ls / cat package.json
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess  # nosec B404 - fixed argv only
 import time

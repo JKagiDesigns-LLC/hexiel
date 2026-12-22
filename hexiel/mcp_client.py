@@ -13,7 +13,6 @@ named mcp__<server>__<tool>; tools a server marks readOnlyHint skip approval.
 """
 
 import atexit
-import base64
 import itertools
 import json
 import os

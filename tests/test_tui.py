@@ -597,7 +597,7 @@ def test_worker_arrivals_after_the_window_is_gone_are_dropped(tmp_path):
     app was gone; each raised out of its thread at shutdown. _post drops those instead."""
     async def go():
         app = make_app(tmp_path)
-        async with app.run_test(size=(80, 24)) as pilot:
+        async with app.run_test(size=(80, 24)):
             app.add_note("working normally")
         # outside: the loop is gone; these calls used to raise RuntimeError
         app._post(app.add_note, "late note")
@@ -609,7 +609,6 @@ def test_worker_arrivals_after_the_window_is_gone_are_dropped(tmp_path):
 def test_esc_twice_stops_the_current_task(tmp_path):
     async def go():
         import threading
-        import time
         app = make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             gate = threading.Event()

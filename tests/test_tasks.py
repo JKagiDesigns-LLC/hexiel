@@ -1,7 +1,6 @@
 """Background shell tasks: run_in_background, timeout parking (the command keeps running as a
 task instead of being killed), and the tasks tool (list / output / kill)."""
 
-import json
 import sys
 import time
 from pathlib import Path
@@ -12,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hexiel.session import Session
 from hexiel.tooling import Toolchain
-from hexiel import tools as tools_mod
 from hexiel.tools import ToolContext, _run_bash, _tasks_tool, drain_finished, _TASKS, _register_task, ShellTask
 from hexiel.config import ModelConfig, Settings
 

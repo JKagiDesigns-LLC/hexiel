@@ -197,7 +197,7 @@ def test_failed_primary_recovers_when_its_cooldown_runs_out(env, monkeypatch):
     s.model_config = SONNET
     cool_down("gmktec", 900.0)                     # its limit resets in 15 minutes: keep sonnet
     assert router.overflow_or_main(s, "anything", route="work").name != "gmktec"
-    from hexiel.session import _limited_until, FALLBACK_COOLDOWN
+    from hexiel.session import _limited_until
     _limited_until["gmktec"] = 0.0                 # ...then the cooldown is spent
     assert router.overflow_or_main(s, "anything", route="work").name == "gmktec"
     assert "_failed_over_from" not in s.__dict__

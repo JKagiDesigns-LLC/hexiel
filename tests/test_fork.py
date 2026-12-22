@@ -1,7 +1,6 @@
 """#27 /fork — turn-boundary slicing (env note / steering / compaction aware), the
 fork payload snapshot, and the TUI swap that replays the branch into the chat."""
 
-import asyncio
 import json
 import sys
 from pathlib import Path

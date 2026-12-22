@@ -1,5 +1,4 @@
 """observation masking: old big tool results become stubs, in batches, never the ones that must stay."""
-from types import SimpleNamespace
 
 from hexiel import masking
 
@@ -67,7 +66,6 @@ def test_the_setting_defaults_off_and_parses(tmp_path, monkeypatch):
 
 
 def test_a_session_masks_between_requests_only_when_on(tmp_path):
-    from hexiel import llm
     from hexiel.config import ModelConfig, Settings
     from hexiel.session import Session
     from hexiel.tooling import Toolchain

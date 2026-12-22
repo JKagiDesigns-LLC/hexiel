@@ -46,7 +46,7 @@ def write_nb(tmp_path, extra=None):
 
 
 def test_cells_lists_every_cell(tmp_path):
-    p = write_nb(tmp_path)
+    write_nb(tmp_path)
     out = D._notebook({"action": "cells", "path": "nb.ipynb"}, ctx(tmp_path)).text
     assert "2 cells" in out
     assert "[0] code · output: print('hi')" in out
@@ -135,7 +135,7 @@ def test_delete_and_clear_output(tmp_path):
 
 
 def test_notebook_errors(tmp_path):
-    p = write_nb(tmp_path)
+    write_nb(tmp_path)
     c = ctx(tmp_path)
     assert (
         "out of range"

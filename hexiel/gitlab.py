@@ -8,7 +8,6 @@ token everything degrades to plain git plus printed manual steps.
 """
 
 import base64
-import json
 import os
 import re
 import subprocess

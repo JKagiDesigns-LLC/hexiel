@@ -117,7 +117,6 @@ def test_everything_mode_runs_commits_without_asking(tmp_path, monkeypatch):
 
 
 def test_an_explicit_allow_rule_is_honoured(tmp_path, monkeypatch):
-    from hexiel.permissions import Rules
     _, ran, asked, _ = session(tmp_path, monkeypatch, "git commit -m x", "except-commits",
                                rules={"allow": ["Bash(git commit:*)"]})
     assert asked == [] and ran == ["git commit -m x"]

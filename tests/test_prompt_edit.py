@@ -16,7 +16,7 @@ from hexiel import prompt_edit
 from hexiel.config import ModelConfig, Settings
 from hexiel.session import Session
 from hexiel.tooling import Toolchain
-from hexiel.tools import ToolContext, build_tools
+from hexiel.tools import build_tools
 
 MC = ModelConfig(name="t", provider="openai", model="m", base_url="http://x")
 

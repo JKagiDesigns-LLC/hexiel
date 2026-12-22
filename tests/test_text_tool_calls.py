@@ -5,13 +5,11 @@ a real call, so the turn keeps working instead of ending on a raw JSON blob."""
 import sys
 from pathlib import Path
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hexiel.session import _match_text_call, _text_tool_call
+from hexiel.session import _text_tool_call
 from hexiel.tools import Toolchain, build_tools
-from tests.test_remote_control import make_session
 
 TOOLS = build_tools(Toolchain())
 

@@ -843,7 +843,6 @@ def test_worker_count_is_every_core_but_one(monkeypatch):
 
 
 def test_a_plan_with_independent_steps_runs_them_in_parallel(tmp_path, monkeypatch):
-    import threading, time
 
     s, *_ = build_plan_session(tmp_path, monkeypatch)
     live, peak = [0], [0]

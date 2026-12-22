@@ -10,7 +10,6 @@ has to poll a suite's output — the bash tool waits for it, or a background run
 
 import hashlib
 import json
-import os
 import re
 import shlex
 import threading

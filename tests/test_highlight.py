@@ -24,6 +24,19 @@ def test_json_keys_are_not_values():
     assert ('"name"', "property") in got and ('"hexiel"', "string") in got and ("3", "number") in got and ("true", "constant") in got
 
 
+@pytest.mark.parametrize("lang", ["json", "html"])
+def test_both_engines_agree_on_a_token_meaning(lang):
+    """A JSON key and an HTML tag are both `Token.Name.Tag` in Pygments.
+
+    The fallback therefore has to decide per language; pinning both here stops a
+    fix for one from silently breaking the other.
+    """
+    text = '{"name": 1}' if lang == "json" else "<div>x</div>"
+    got = dict(cats(text, lang))
+    expected = {"json": ('"name"', "property"), "html": ("div", "tag")}[lang]
+    assert expected in got.items()
+
+
 def test_unicode_offsets_stay_aligned():
     text = 'x = "é—ü"  # ünï\n'
     got = cats(text, "python")

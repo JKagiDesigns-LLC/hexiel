@@ -53,7 +53,7 @@ maths = ["sympy>=1.12", "pint>=0.23"]   # exact symbolic maths + full unit conve
 pdf = ["pypdf>=4.0"]   # PDF read/page ops; the docs extra uses it too (office.py, docqa.py)
 notebook = ["nbformat>=5.9", "nbclient>=0.10", "nbconvert>=7.6"]   # run/convert .ipynb (datatools.py)
 faces = ["opencv-python-headless>=4.8", "numpy"]   # face/people counts in an image card (faces.py; weights: hexiel --get-faces)
-see = ["onnxruntime>=1.18", "tokenizers>=0.19", "numpy", "rapidocr-onnxruntime>=1.2"]   # local eyes: Florence-2 captions/objects + OCR with no system program (weights: hexiel --get-vision)
+see = ["onnxruntime>=1.18", "tokenizers>=0.19,<1", "numpy", "rapidocr-onnxruntime>=1.2"]   # local eyes: Florence-2 captions/objects + OCR with no system program (weights: hexiel --get-vision). `tokenizers` is capped below 1.0: that release removed `Tokenizer.encode()`, which hexiel/looker.py:102 uses.
 dev = ["pytest", "bandit", "detect-secrets", "ruff"]
 
 [tool.setuptools.packages.find]

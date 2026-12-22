@@ -295,7 +295,15 @@ def _clean(spans):
 # ---------------------------------------------------------------- pygments fallback
 
 
-def _token_category(tok) -> str:
+# Languages whose Pygments lexer renders object keys as `Name.Tag`. In JSON a
+# key *is* a property; in HTML/SGML/XML the same token is a real tag. The
+# tree-sitter path already distinguishes these (`_is_key` -> "property"), so the
+# fallback must match it or the two engines disagree about the same input
+# depending on which one happens to be installed.
+_KEY_IS_PROPERTY_LANGS = {"json", "yaml", "toml"}
+
+
+def _token_category(tok, lang: str = "") -> str:
     from pygments.token import Token
 
     if tok in Token.Comment:
@@ -313,7 +321,7 @@ def _token_category(tok) -> str:
     ):
         return "type"
     if tok in Token.Name.Tag:
-        return "tag"
+        return "property" if lang in _KEY_IS_PROPERTY_LANGS else "tag"
     if tok in Token.Name.Attribute or tok in Token.Name.Property:
         return "property"
     if tok in Token.Name.Builtin or tok in Token.Keyword.Constant:
@@ -336,7 +344,7 @@ def _pygments_spans(text: str, lang: str):
         return None
     out, pos = [], 0
     for tok, value in lexer.get_tokens(text):
-        cat = _token_category(tok)
+        cat = _token_category(tok, lang)
         if cat and value.strip():
             lead = len(value) - len(value.lstrip())
             out.append((pos + lead, pos + len(value.rstrip()), cat))

@@ -4,6 +4,28 @@ Feature program from competitor research + performance/token research. Each feat
 own pip release (tag vX → CI publishes), gets its GitLab ticket updated with a screenshot/copy as it
 lands, and is documented on hexiel.tech the same day so the site never goes stale.
 
+## Release 1.12.8 — context windows + compaction hardening (planned 2026-12-23)
+- [x] Python-only deterministic compaction: build a compact event ledger (user messages/current request verbatim, assistant final answers, tool call/result facts, file changes, todo/timers/background jobs) over the unchanged original session.
+- [x] Python-only deterministic compaction: content-addressed blob store for original messages/tool outputs, stable IDs, manifest with files/commands/keywords, and a recall/context_search tool so archived material stays exactly retrievable.
+- [x] Python-only deterministic compaction: deterministic reductions — extract exit codes/failing tests/errors/diff hunks from tool output, dedupe repeated reads, keep newest file reads + deltas, elide old tool bodies, drop repetitive logs, archive old user/assistant text verbatim with hashes.
+- [x] Python-only deterministic compaction: verification invariants (all user intent archived or verbatim, current request verbatim, tool call/result pairing intact, ledger fits budget, reversible/restorable) and make it the first compaction stage, with AI summary only an optional last resort.
+- [x] Deep before/after testing for compaction: measure token savings, intent retention, recall accuracy, latency, and behavior on many situations (long coding turns, parallel reads, repeated reads, huge logs, test failures, corrections/approvals, todos/background jobs, local vs cloud windows, compaction retries, multi-session concurrency); compare baseline vs new on identical saved sessions and require no regression.
+- [x] Route cached tool-result hits through the same output cap/spill path as fresh results (a repeated huge read currently bypasses `_cap_tool_output`).
+- [x] If automatic compaction fails with a provider error, immediately fall back to `_force_fit` before sending the next request instead of sending an oversized prompt and waiting for a second overflow.
+- [x] Detect when the fixed system prompt + tool schemas alone exceed the compaction threshold; warn once, skip pointless summary compactions, and consider deferring optional tool schemas for that model.
+- [x] Use `effective_window()` / `prompt_window()` everywhere the UI or diagnostics reason about context: TUI footer/sidebar, `/context`, web UI status, assist, instruction selection, and doctor; make doctor compare `num_ctx`, output reserve and unloaded-model context via `/api/show`.
+- [x] Make `_force_fit` protect the newest real user message as well as the newest assistant tool round, so overflow recovery never drops the current request when there is no summary.
+- [x] Budget sequential tool calls in one assistant message as a batch (not each with `batch=1`), base caps on remaining headroom, and prune old spill files under `tool-output`.
+- [x] Model catalog: treat `:cloud`/`-cloud` models and `remote_host` metadata as cloud even behind localhost (cloud default window, no `num_ctx`); make per-model `/api/show` lookups concurrent or lazy.
+- [x] Live config reload: refresh settings such as `compact_threshold`, `compact_profile`, planner/overflow settings with session-override tracking; make `add_profile` one locked read-modify-write transaction.
+- [x] OpenCode-inspired: background/precomputed compaction near the ceiling using the cached prefix, swapped in only when compaction is actually due.
+- [x] OpenCode-inspired: dynamic per-request output limit fitted to remaining room (`context - measured - estimated*1.15`, floor 1k), plus configurable compaction buffer as percent or tokens (default 15% or at least 16k free).
+- [x] OpenCode-inspired: multi-step overflow shrink budgets (85%, 70%, 50%, 35%) for compaction requests and retries; never resend the rejected conversation unchanged after an overflow.
+- [x] OpenCode-inspired: leveled oldest-first transcript shortening (whole -> clip tool outputs -> omit outputs/clip inputs -> user only -> omit), never omitting the newest exchange, with an omitted-exchange count note.
+- [x] OpenCode-inspired: anchor measured token usage to model + variant + agent + system/tool signature; include cache read/write, output and reasoning tokens; show measured vs estimated separately in `/context`.
+- [x] OpenCode-inspired: validate summary headings and nudge once if missing; use a structured update prompt that consolidates the previous checkpoint; pin running background jobs/subagents/timers into the checkpoint metadata.
+- [x] OpenCode-inspired: model capability/limit metadata for input vs output windows and provider context caps, rather than one `context_window` number per profile.
+
 ## Release 1.12.0 — reliability fixes
 - [x] `henv destroy purge` is read strictly (`_bool_arg`): a model sending `purge="false"` as a string
       (`bool("false")` is True) used to delete the container, disk and data the caller asked to keep; the

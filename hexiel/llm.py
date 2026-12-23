@@ -177,7 +177,10 @@ def raise_for_status(status: int, headers, text: str, who: str) -> None:
 _OVERFLOW_TEXT = re.compile(
     r"prompt (is |turns out to be )?too long|context (window|length) (exceed|overflow|is too long|would exceed)|"
     r"exceeds? (the )?(maximum )?context|maximum context length|too many (input )?tokens|"
-    r"input length and .?max_tokens.? exceed|reduce the length|context_limit_exceeded", re.I)
+    r"input length and .?max_tokens.? exceed|reduce the length|context_limit_exceeded|"
+    # TrueNAS Ollama (qwen*): "the prompt is longer than the context length currently available
+    # to the model; shorten the prompt, adjust the context length in settings, ..."
+    r"prompt is (longer|larger|bigger) than the context|longer than the context length", re.I)
 
 
 def is_context_overflow(text: str) -> bool:
@@ -422,14 +425,29 @@ class AnthropicProvider(AbortableHTTP):
 
 
 def _local_host(base_url: str) -> bool:
-    """An endpoint likely to accept Ollama fields (keep_alive, options): a listening
-    Ollama server on this machine or the LAN, port 11434 or a localhost alias."""
-    host = (base_url or "").lower()
-    return (":11434" in host or "://localhost" in host or "://127.0.0.1" in host
-            or "://[::1]" in host or "://[::ffff" in host)
+    """An endpoint likely to accept Ollama fields (keep_alive, options): an Ollama server on this
+    machine, or one on a private/LAN address that a NAS or another box publishes on some other
+    port (e.g. the TrueNAS app on :30068). Port 11434 is the giveaway; so is a loopback address,
+    a Tailscale name, or any private-range IP — none of those is a public cloud API."""
+    from urllib.parse import urlparse
+    url = (base_url or "").strip().lower()
+    if not url:
+        return False
+    parsed = urlparse(url)
+    if parsed.port == 11434:
+        return True
+    host = (parsed.hostname or "")
+    if host in ("localhost", "127.0.0.1", "::1", "host.docker.internal") \
+            or host.endswith(".local") or host.endswith(".ts.net"):
+        return True
+    return _is_local_url(url)      # private / loopback / link-local / Tailscale CGNAT ranges
 
 
 _reach: dict[str, tuple[float, bool]] = {}
+
+# Hosts that are public APIs: they never take Ollama's keep_alive/options fields.
+_CLOUD_HOSTS = ("api.openai.com", ".openai.azure.com", "api.anthropic.com", "api.deepinfra.com",
+                "api.x.ai", "openrouter.ai", "generativelanguage.googleapis.com", "ollama.com")
 
 
 def _reachable(url: str, timeout: float = 1.5) -> bool:
@@ -474,6 +492,134 @@ class OpenAICompatProvider(AbortableHTTP):
 
     def _local(self) -> bool:
         return _local_host(self.base_url)
+
+    def _ollama_endpoint(self, num_ctx: int = 0, keep_alive: str = "") -> bool:
+        """Does this profile send Ollama's own fields? A known cloud API never does — OpenAI and
+        friends reject the extra keys (HTTP 400). Otherwise yes for an Ollama-looking host (a NAS
+        on any port included), or when the profile pins num_ctx/keep_alive, which is an explicit
+        request for them even on a LAN address _local_host doesn't recognise."""
+        url = self.base_url or ""
+        if any(h in url.lower() for h in _CLOUD_HOSTS):
+            return False
+        if _local_host(url) or _is_local_url(url):
+            return True
+        return bool((num_ctx and num_ctx > 0) or keep_alive)
+
+    def _native_ollama(self, num_ctx: int) -> bool:
+        """Speak Ollama's own /api/chat, which honours `options.num_ctx`; the OpenAI-compatible
+        /v1 endpoint silently ignores it and serves whatever OLLAMA_CONTEXT_LENGTH the server was
+        started with. That matters when the profile needs a bigger window than the server's default
+        (e.g. a TrueNAS app stuck at 4096 that hexiel's system prompt + tool schemas already exceed).
+        Only an Ollama-looking host, and only when the profile pins a context, takes this path."""
+        return bool(num_ctx and num_ctx > 0 and _local_host(self.base_url))
+
+    def _native_payload(self, messages, system, tools, *, model, max_output_tokens,
+                        extra_body: dict, echo_reasoning: bool, keep_alive: str,
+                        num_ctx: int) -> dict:
+        """The /api/chat body. Its `options` are the real server sampler/context settings, so the
+        OpenAI-only keys (`reasoning_effort` at top level, `max_tokens`) are dropped from extra_body
+        and re-expressed where Ollama reads them."""
+        opts = dict(extra_body.get("options") or {}) if isinstance(extra_body, dict) else {}
+        # OpenAI-only keys Ollama would reject or misread at the top level of /api/chat
+        extra = {k: v for k, v in (extra_body or {}).items()
+                 if k not in ("options", "max_tokens", "max_completion_tokens", "reasoning_effort",
+                              "stream_options", "response_format")} \
+            if isinstance(extra_body, dict) else {}
+        if num_ctx and num_ctx > 0:
+            opts.setdefault("num_ctx", int(num_ctx))
+        if max_output_tokens:
+            opts.setdefault("num_predict", int(max_output_tokens))
+        body = {
+            "model": model,
+            "messages": ([{"role": "system", "content": system}] if system else [])
+                        + self._convert_native_messages(messages, echo_reasoning),
+            "stream": True,
+            **extra,
+        }
+        if opts:
+            body["options"] = opts
+        if keep_alive:
+            body["keep_alive"] = keep_alive
+        if tools:
+            body["tools"] = [
+                {"type": "function",
+                 "function": {"name": t["name"], "description": t["description"],
+                              "parameters": t["parameters"]}}
+                for t in tools
+            ]
+        return body
+
+    def _stream_native(self, messages, system, tools, *, model, max_output_tokens,
+                       extra_body: dict, timeout: float, echo_reasoning: bool,
+                       keep_alive: str, num_ctx: int) -> Iterator[tuple]:
+        """Stream /api/chat: one JSON object per line (not SSE). `message.thinking` is the model's
+        reasoning, `message.tool_calls[].function.arguments` arrives already parsed, and the final
+        line carries prompt/eval counts — mapped onto the same ('thinking'|'text'|'done'|'assistant')
+        events the OpenAI path yields."""
+        body = self._native_payload(messages, system, tools, model=model,
+                                    max_output_tokens=max_output_tokens, extra_body=extra_body,
+                                    echo_reasoning=echo_reasoning, keep_alive=keep_alive,
+                                    num_ctx=num_ctx)
+        headers = {"content-type": "application/json"}
+        if self.api_key:
+            headers["authorization"] = f"Bearer {self.api_key}"
+        buf = AssistantBuffer()
+        usage: dict = {}
+        finish = ""
+        # /api/chat sits at the server root: a profile's base_url ends in /v1 for the OpenAI path
+        root = self.base_url[:-3] if self.base_url.rstrip("/").endswith("/v1") else self.base_url
+        with self.client(timeout) as client:
+            response = client.send(client.build_request(
+                "POST", f"{root.rstrip('/')}/api/chat", json=body, headers=headers), stream=True)
+            if response.status_code >= 400:
+                text = response.read().decode()[:500]
+                response.close()
+                raise_for_status(response.status_code, response.headers, text, "provider")
+            try:
+                for line in response.iter_lines():
+                    line = line.decode() if isinstance(line, bytes) else line
+                    if not line.strip():
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue          # a stray line: skip it, keep the reply
+                    if data.get("error"):
+                        raise ProviderError(f"provider 400: {data['error']}")
+                    part = data.get("message") or {}
+                    if part.get("thinking"):
+                        yield ("thinking", part["thinking"])
+                    if part.get("content"):
+                        buf.add_text(part["content"])
+                        yield ("text", part["content"])
+                    for tc in part.get("tool_calls") or []:
+                        fn = tc.get("function") or {}
+                        idx = fn.get("index", 0)
+                        buf.ensure_call(idx)
+                        if tc.get("id"):
+                            buf.tool_calls[idx]["id"] = safe_tool_id(tc["id"])
+                        if fn.get("name"):
+                            buf.tool_calls[idx]["name"] = fn["name"]
+                        args = fn.get("arguments")
+                        if isinstance(args, (dict, list)):
+                            args = json.dumps(args)
+                        if isinstance(args, str) and args:
+                            buf.add_args(idx, args)
+                    if data.get("done"):
+                        finish = data.get("done_reason") or ""
+                        usage = {"prompt_tokens": int(data.get("prompt_eval_count") or 0),
+                                 "completion_tokens": int(data.get("eval_count") or 0),
+                                 "total_tokens": int(data.get("prompt_eval_count") or 0)
+                                 + int(data.get("eval_count") or 0)}
+            finally:
+                response.close()
+        if usage:
+            self.meter(model, usage)
+            yield ("done", usage)
+        final = buf.finalize()
+        if finish == "length":
+            final["_truncated"] = True                  # cut off at num_predict: the reply is not complete
+        yield ("assistant", final)
 
     @classmethod
     def _convert_messages(cls, messages: list[dict], echo_reasoning: bool = False) -> list[dict]:
@@ -536,6 +682,37 @@ class OpenAICompatProvider(AbortableHTTP):
         converted.extend(later)
         return converted
 
+    @classmethod
+    def _convert_native_messages(cls, messages: list[dict], echo_reasoning: bool = False) -> list[dict]:
+        """History in Ollama's own /api/chat shape. It differs from the OpenAI form in one way that
+        matters: a tool call's `arguments` must be a JSON OBJECT, not a JSON string. A string makes
+        the Qwen template fail with 'Value looks like object, but can't find closing \\'}\\' symbol' on
+        the very next turn, once a tool result is in the history. `type: "function"` is dropped —
+        Ollama's own responses carry it implicitly."""
+        converted = cls._convert_messages(messages, echo_reasoning)
+        for msg in converted:
+            calls = msg.get("tool_calls")
+            if not calls:
+                continue
+            native = []
+            for call in calls:
+                fn = call.get("function") or {}
+                args = fn.get("arguments")
+                # _convert_messages json.dumps()es the arguments; an already-string argument (an
+                # older saved session) therefore arrives double-encoded. Unwrap until it parses.
+                for _ in range(3):
+                    if not isinstance(args, str):
+                        break
+                    try:
+                        args = json.loads(args) if args.strip() else {}
+                    except json.JSONDecodeError:
+                        break
+                native.append({"id": call.get("id", ""),
+                               "function": {"name": fn.get("name", ""),
+                                            "arguments": args if isinstance(args, dict) else {}}})
+            msg["tool_calls"] = native
+        return converted
+
     def _payload(self, messages, system, tools, *, model, max_output_tokens,
                  max_tokens_param: str, extra_body: dict, echo_reasoning: bool = False,
                  keep_alive: str = "", num_ctx: int = 0, conversation_id: str = "") -> dict:
@@ -549,9 +726,11 @@ class OpenAICompatProvider(AbortableHTTP):
             max_tokens_param: max_output_tokens,
             **extra_body,
         }
-        if self._local():
+        if self._ollama_endpoint(num_ctx, keep_alive):
             # resident model + pinned context: an unloaded model costs 30-120s to reload and a
             # changing context throws Ollama's local prefix cache away. extra_body always wins.
+            # A profile that pins num_ctx/keep_alive is asking for Ollama fields explicitly — a NAS
+            # or LAN box can publish Ollama on any port, not just 11434 — but never a cloud API.
             ollama_opts = dict(extra_body.get("options") or {}) if isinstance(extra_body, dict) else {}
             if keep_alive:
                 base["keep_alive"] = keep_alive
@@ -576,6 +755,15 @@ class OpenAICompatProvider(AbortableHTTP):
                timeout: float, echo_reasoning: bool = False,
                max_tokens_param: str = "", keep_alive: str = "", num_ctx: int = 0,
                conversation_id: str = "") -> Iterator[tuple]:
+        if self.alts:
+            self.base_url = pick_base_url(self.main_url, self.alts)      # at home or away: whichever answers now
+        if self._native_ollama(num_ctx):
+            yield from self._stream_native(messages, system, tools, model=model,
+                                           max_output_tokens=max_output_tokens,
+                                           extra_body=extra_body, timeout=timeout,
+                                           echo_reasoning=echo_reasoning,
+                                           keep_alive=keep_alive, num_ctx=num_ctx)
+            return
         if not max_tokens_param:   # OpenAI's newer models reject max_tokens
             host = self.base_url.lower()
             openai_style = "api.openai.com" in host or ".openai.azure.com" in host or ".azure.com/openai" in host
@@ -590,8 +778,6 @@ class OpenAICompatProvider(AbortableHTTP):
         if self.api_key:
             headers["authorization"] = f"Bearer {self.api_key}"
         buf = AssistantBuffer()
-        if self.alts:
-            self.base_url = pick_base_url(self.main_url, self.alts)      # at home or away: whichever answers now
         with self.client(timeout) as client:
             response = None
             # try include_usage first; servers that reject stream_options get one retry

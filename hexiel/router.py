@@ -233,7 +233,8 @@ def answer_chat(session, mcs) -> str:
 def _answer_once(session, mc) -> str:
     prev_mc, prev_system = session.model_config, session.system_prompt
     prev_override = getattr(session, "_provider_override", None)
-    session.model_config, session.system_prompt = mc, prev_system + CHAT_NOTE
+    session.set_model_config(mc)
+    session.system_prompt = prev_system + CHAT_NOTE
     session._chat_answer = True                # orchestrate's lead rules ("delegate with task") don't apply to a tool-less reply
     session._provider_override = None          # a failover provider belongs to the main model, never to this router model
     try:
@@ -266,7 +267,7 @@ def _answer_once(session, mc) -> str:
         session.on_event("turn_end")
         return "done"
     finally:
-        session.model_config = prev_mc
+        session.set_model_config(prev_mc)
         session._provider_override = prev_override
         session.system_prompt = prev_system
         session._chat_answer = False
@@ -306,7 +307,7 @@ def overflow_or_main(session, prompt: str, route: str = ""):
     if boot is not None and boot.name != main.name and not cooling_down(boot.name):
         session.on_event("note", f"✅ {boot.name} is available again — switching back to it")
         session.__dict__.pop("_failed_over_from", None)
-        session.model_config = boot            # make it the session's model, or the turn's cleanup puts the fallback back
+        session.set_model_config(boot)          # make it the session's model, or the turn's cleanup puts the fallback back
         session._provider_override = None
         return boot
     if not modelbusy.is_local(main):

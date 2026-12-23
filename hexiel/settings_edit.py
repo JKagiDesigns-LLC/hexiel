@@ -253,27 +253,48 @@ def apply(session, key: str, value, scope: str) -> str:
 
     # 1. live session
     if key == "profile":
-        session.model_config = config_mod.load_config().model(value)
+        mc = config_mod.load_config().model(value)
+        overrides = getattr(session, "_profile_overrides", {}).get(value)
+        if overrides:
+            mc = dataclasses.replace(mc, **overrides)
+        session.set_model_config(mc)
     elif key == "model.reasoning":
         extra = dict(session.model_config.extra_body or {})
         if value == "model default":
             extra.pop("reasoning_effort", None)
         else:
             extra["reasoning_effort"] = value
-        session.model_config = dataclasses.replace(session.model_config, extra_body=extra)
+        session.set_model_config(dataclasses.replace(session.model_config, extra_body=extra))
+        if scope == "session":
+            session._profile_overrides.setdefault(profile, {})["extra_body"] = extra
+        else:
+            session._profile_overrides.get(profile, {}).pop("extra_body", None)
     elif key.startswith("model."):
-        session.model_config = dataclasses.replace(session.model_config,
-                                                   **{key.split(".", 1)[1]: value})
+        field = key.split(".", 1)[1]
+        session.set_model_config(dataclasses.replace(session.model_config, **{field: value}))
+        if scope == "session":
+            session._profile_overrides.setdefault(profile, {})[field] = value
+        else:
+            session._profile_overrides.get(profile, {}).pop(field, None)
     elif key == "settings.agent_mode":
         from . import orchestrate
         orchestrate.set_mode(session, value)
+        if scope == "session":
+            session._settings_overrides["agent_mode"] = value
+        else:
+            session._settings_overrides.pop("agent_mode", None)
     elif key == "settings.auto_approve":
         set_auto_mode(session, value)
         if scope == "session":
             session.auto_override = value       # remembered with the saved chat: a restart or update resumes in this mode
             session.save()
     else:
-        setattr(session.settings, key.split(".", 1)[1], value)
+        field = key.split(".", 1)[1]
+        setattr(session.settings, field, value)
+        if scope == "session":
+            session._settings_overrides[field] = value
+        else:
+            session._settings_overrides.pop(field, None)
 
     # 2. config file
     label = FIELD_BY_KEY[key]["label"]
@@ -295,11 +316,23 @@ def apply(session, key: str, value, scope: str) -> str:
 
 
 def add_profile(name: str, fields: dict) -> str:
-    """Append a [models.<name>] profile to config.toml (refuses to overwrite)."""
-    if name in config_mod.load_config().models:
-        raise ValueError(f"a profile named '{name}' already exists")
-    for key, value in fields.items():
-        _write(f"models.{name}", key, value)
+    """Append a [models.<name>] profile to config.toml (refuses to overwrite) in one locked
+    read-modify-write transaction, so concurrent windows cannot interleave fields."""
+    import tomllib
+    path = config_mod.CONFIG_FILE
+    with _locked(path):
+        old = path.read_text() if path.exists() else ""
+        parsed = tomllib.loads(old) if old.strip() else {}
+        if name in (parsed.get("models") or {}):
+            raise ValueError(f"a profile named '{name}' already exists")
+        new = old
+        for key, value in fields.items():
+            new = set_toml_value(new, f"models.{name}", key, value)
+        parsed = tomllib.loads(new)
+        node = (parsed.get("models") or {}).get(name) or {}
+        for key, value in fields.items():
+            assert node.get(key) == value, f"verify failed for {key}: {node.get(key)!r} != {value!r}"
+        _commit(path, new)
     return f"added profile '{name}' to {config_mod.CONFIG_FILE}"
 
 
@@ -378,23 +411,58 @@ def set_toml_value(text: str, section: str | None, key: str, value) -> str:
     return "".join(lines)
 
 
-def _write(section: str | None, key: str, value) -> None:
-    import tomllib
-    path = config_mod.CONFIG_FILE
-    old = path.read_text() if path.exists() else ""
-    new = set_toml_value(old, section, key, value)
-    # verify before touching the file: must parse and read back the new value
-    parsed = tomllib.loads(new)
-    node = parsed
-    for part in (section.split(".") if section else []):
-        node = node.get(part, {})
-    if value is None:
-        assert key not in node, f"failed to remove {key}"
-    else:
-        assert node.get(key) == value, f"verify failed for {key}: {node.get(key)!r} != {value!r}"
+from contextlib import contextmanager
+
+
+@contextmanager
+def _locked(path):
+    """Advisory file lock for config.toml read-modify-write across hexiel windows."""
+    lock_path = path.with_name(path.name + ".lock")
+    lock_fh = None
+    try:
+        try:
+            lock_fh = open(lock_path, "a+")
+            try:
+                import fcntl
+                fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            except (ImportError, OSError):
+                pass
+        except OSError:
+            lock_fh = None
+        yield
+    finally:
+        if lock_fh is not None:
+            try:
+                import fcntl
+                fcntl.flock(lock_fh, fcntl.LOCK_UN)
+            except (ImportError, OSError):
+                pass
+            lock_fh.close()
+
+
+def _commit(path, new: str) -> None:
+    """Verify already-parsed text is not needed here; back up once, write atomically."""
     backup = path.with_name(path.name + ".bak")
     if path.exists() and not backup.exists():
         shutil.copy2(path, backup)   # one-time safety copy of the hand-written original
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(new)
     os.replace(tmp, path)          # swap in whole: an interrupted write can't leave config.toml empty or partial
+
+
+def _write(section: str | None, key: str, value) -> None:
+    import tomllib
+    path = config_mod.CONFIG_FILE
+    with _locked(path):
+        old = path.read_text() if path.exists() else ""
+        new = set_toml_value(old, section, key, value)
+        # verify before touching the file: must parse and read back the new value
+        parsed = tomllib.loads(new)
+        node = parsed
+        for part in (section.split(".") if section else []):
+            node = node.get(part, {})
+        if value is None:
+            assert key not in node, f"failed to remove {key}"
+        else:
+            assert node.get(key) == value, f"verify failed for {key}: {node.get(key)!r} != {value!r}"
+        _commit(path, new)

@@ -35,6 +35,33 @@ class Found:
     model: str
     profile: str = ""          # existing profile for this model, if any
     detail: str = ""           # size / "cloud" / context …
+    context_window: int = 0    # the server's own context size for this model, when it reports one
+
+
+# Per-model fields: never inherited from another profile on the same endpoint.
+MODEL_FIELDS = ("context_window", "max_output_tokens", "num_ctx", "keep_alive",
+                "extra_body", "echo_reasoning", "max_tokens_param", "compact_threshold", "vision")
+ENDPOINT_FIELDS = ("provider", "base_url", "api_key_env", "alt_base_urls", "billing")
+
+
+def looks_local(base_url: str) -> bool:
+    """An Ollama/LM Studio-style local or LAN endpoint (any port, private IP, .local, .ts.net)."""
+    try:
+        from . import llm
+        return bool(llm._local_host(base_url) or ":11434" in (base_url or ""))
+    except Exception:  # noqa: BLE001
+        return ":11434" in (base_url or "")
+
+
+def is_cloud_model_name(model: str) -> bool:
+    name = (model or "").lower()
+    return name.endswith(":cloud") or name.endswith("-cloud") or name.endswith("/cloud")
+
+
+def default_context_window(base_url: str, model: str = "") -> int:
+    if is_cloud_model_name(model):
+        return 200000
+    return 32768 if looks_local(base_url) else 200000
 
 
 def endpoints(cfg) -> list[Endpoint]:
@@ -50,7 +77,7 @@ def endpoints(cfg) -> list[Endpoint]:
         key = (provider, base, fields.get("api_key_env", ""))
         ep = seen.get(key)
         if ep is None:
-            template = {k: v for k, v in fields.items() if k not in ("model",)}
+            template = {k: v for k, v in fields.items() if k in ENDPOINT_FIELDS}
             ep = seen[key] = Endpoint(label=label, provider=provider, base_url=base,
                                       api_key_env=fields.get("api_key_env", ""), template=template)
         if profile_name:
@@ -58,9 +85,11 @@ def endpoints(cfg) -> list[Endpoint]:
 
     for name, mc in cfg.models.items():
         fields = {"provider": mc.provider, "base_url": mc.base_url, "model": mc.model,
-                  "api_key_env": mc.api_key_env, "context_window": mc.context_window,
-                  "max_output_tokens": mc.max_output_tokens, "extra_body": mc.extra_body,
-                  "echo_reasoning": mc.echo_reasoning}
+                  "api_key_env": mc.api_key_env}
+        for key in ("alt_base_urls", "billing"):
+            val = getattr(mc, key, None)
+            if val:
+                fields[key] = val
         add(_label(mc.provider, mc.base_url), fields, name)
     for group, name, label, fields, _ in PRESETS:
         env = fields.get("api_key_env")
@@ -92,6 +121,52 @@ def _headers(ep: Endpoint) -> dict:
     return {"authorization": f"Bearer {key}"} if key else {}
 
 
+def _ollama_contexts(client: httpx.Client, native: str, names: list[str]) -> dict[str, int]:
+    """Per-model context size from the Ollama server: the loaded window from /api/ps when the
+    model is resident, else the model's own context_length from /api/show."""
+    out: dict[str, int] = {}
+    try:
+        for m in client.get(f"{native}/api/ps").json().get("models", []):
+            name = m.get("name") or m.get("model") or ""
+            ctx = m.get("context_length") or 0
+            if name and ctx:
+                out[name] = int(ctx)
+    except (httpx.HTTPError, ValueError, TypeError):
+        pass
+    pending = [n for n in names if n not in out and not is_cloud_model_name(n)]
+    if not pending:
+        return out
+
+    def one(name: str) -> tuple[str, int]:
+        try:
+            resp = client.post(f"{native}/api/show", json={"model": name})
+            resp.raise_for_status()
+            data = resp.json()
+            info = data.get("model_info") or {}
+            arch = info.get("general.architecture")
+            ctx = info.get(f"{arch}.context_length") if arch else None
+            if not ctx:
+                ctx = next((v for k, v in info.items() if str(k).endswith(".context_length")), None)
+            if not ctx:
+                # older Ollama servers report parameters as a string ("num_ctx 32768")
+                params = data.get("parameters") or ""
+                for line in str(params).splitlines():
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[0] == "num_ctx" and parts[1].isdigit():
+                        ctx = int(parts[1])
+                        break
+            return name, int(ctx) if ctx else 0
+        except (httpx.HTTPError, ValueError, TypeError):
+            return name, 0
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+        for name, ctx in pool.map(one, pending):
+            if ctx:
+                out[name] = ctx
+    return out
+
+
 def query(ep: Endpoint) -> list[Found]:
     """Ask one endpoint what it serves right now. Raises on failure."""
     with httpx.Client(timeout=TIMEOUT) as client:
@@ -102,18 +177,27 @@ def query(ep: Endpoint) -> list[Found]:
             resp.raise_for_status()
             return [Found(ep, m["id"], ep.profiles.get(m["id"], ""), m.get("display_name", ""))
                     for m in resp.json().get("data", [])]
-        native = ep.base_url[:-3] if ep.base_url.endswith("/v1") else ""
-        if native and ":11434" in ep.base_url:          # Ollama: richer listing
-            resp = client.get(f"{native}/api/tags")
-            resp.raise_for_status()
-            out = []
-            for m in resp.json().get("models", []):
-                cloud = m.get("remote_host") or m["name"].endswith(":cloud") or m["name"].endswith("-cloud")
-                size = m.get("size") or 0
-                human = f"{size / 1e9:.0f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
-                detail = "Ollama Cloud" if cloud else (f"{human} local" if size else "local")
-                out.append(Found(ep, m["name"], ep.profiles.get(m["name"], ""), detail))
-            return out
+        native = ep.base_url[:-3] if ep.base_url.endswith("/v1") else ep.base_url.rstrip("/")
+        if looks_local(ep.base_url):                    # Ollama: richer listing, any port
+            try:
+                resp = client.get(f"{native}/api/tags")
+                resp.raise_for_status()
+                models = resp.json().get("models", [])
+                names = [m["name"] for m in models if m.get("name")]
+                contexts = _ollama_contexts(client, native, names)
+                out = []
+                for m in models:
+                    cloud = m.get("remote_host") or m["name"].endswith(":cloud") or m["name"].endswith("-cloud")
+                    size = m.get("size") or 0
+                    human = f"{size / 1e9:.0f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+                    ctx = contexts.get(m["name"], 0)
+                    detail = "Ollama Cloud" if cloud else (f"{human} local" if size else "local")
+                    if ctx:
+                        detail += f" · {ctx // 1000}k ctx"
+                    out.append(Found(ep, m["name"], ep.profiles.get(m["name"], ""), detail, ctx))
+                return out
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                pass                                   # not an Ollama server (or /api/tags unavailable): try /v1/models
         resp = client.get(f"{ep.base_url}/models", headers=_headers(ep))
         resp.raise_for_status()
         data = resp.json()
@@ -123,8 +207,14 @@ def query(ep: Endpoint) -> list[Found]:
             mid = m.get("id") or m.get("name", "")
             mid = mid.removeprefix("models/")              # Gemini lists "models/gemini-…"
             if mid:
+                ctx = (m.get("context_length") or m.get("context_window")
+                       or m.get("max_model_len") or m.get("context_size") or 0)
+                try:
+                    ctx = int(ctx or 0)
+                except (TypeError, ValueError):
+                    ctx = 0
                 out.append(Found(ep, mid, ep.profiles.get(mid, ""),
-                                 f"{m['context_length'] // 1000}k ctx" if m.get("context_length") else ""))
+                                 f"{ctx // 1000}k ctx" if ctx else "", ctx))
         return out
 
 
@@ -151,12 +241,17 @@ def profile_for(found: Found) -> tuple[str, dict]:
     if found.profile:
         return found.profile, {}
     import re
-    fields = dict(found.endpoint.template)
+    fields = {k: v for k, v in found.endpoint.template.items() if k in ENDPOINT_FIELDS}
     fields["model"] = found.model
     fields.setdefault("provider", found.endpoint.provider)
     if found.endpoint.provider == "openai":
         fields["base_url"] = found.endpoint.base_url
-    fields.setdefault("context_window", 32768 if ":11434" in found.endpoint.base_url else 200000)
-    fields.setdefault("max_output_tokens", 8192)
+    cloud = is_cloud_model_name(found.model) or "cloud" in (getattr(found, "detail", "") or "").lower()
+    local = looks_local(found.endpoint.base_url) and not cloud
+    ctx = int(getattr(found, "context_window", 0) or 0) or default_context_window(found.endpoint.base_url, found.model)
+    fields["context_window"] = ctx
+    fields["max_output_tokens"] = min(8192, max(1024, ctx // 4))
+    if local:
+        fields.setdefault("num_ctx", ctx)
     name = re.sub(r"[^a-z0-9.-]+", "-", found.model.lower().split("/")[-1]).strip("-")[:40]
     return name, fields

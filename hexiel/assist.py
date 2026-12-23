@@ -185,7 +185,7 @@ def _busy_lines(session) -> list[str]:
     except Exception:  # noqa: BLE001,S110 - this part of the report is simply left out
         pass
     try:
-        used, window = session.tokens_now(), session.model_config.context_window
+        used, window = session.tokens_now(), session.effective_window()
         out.append(
             f"context {used:,} of {window:,} tokens ({min(100, 100 * used // max(window, 1))}%)"
         )

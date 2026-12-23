@@ -78,6 +78,22 @@ def test_activity_line_lifecycle(tmp_path):
     assert not still_shown
 
 
+def test_unreachable_server_countdown_does_not_say_rate_limited(tmp_path):
+    async def go():
+        app = make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            act = app.query_one(ActivityLine)
+            act.start()
+            app.handle_event("model_unreachable", 62, "connection reset", 1, "15:11:37")
+            await pilot.pause(0.2)
+            shown = str(act.render())
+            app.handle_event("turn_end")
+            return shown
+    shown = run(go())
+    assert "Model server not responding" in shown and "retrying in" in shown
+    assert "Rate limited" not in shown
+
+
 def test_replayed_history_keeps_text_before_its_tool_calls(tmp_path):
     async def go():
         app = make_app(tmp_path)

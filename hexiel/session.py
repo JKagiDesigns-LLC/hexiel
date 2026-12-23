@@ -78,6 +78,16 @@ STEERING_NOTE = ("[The user sent this message while you were working. It takes p
 ENV_MARK = "[environment — fresh facts for this turn only]"   # matches prompt.env_note's first line
 
 COMPACT_MAX_TOKENS = 3000        # hard cap on a summary: on a local model every 1,000 tokens written costs minutes
+COMPACT_UPDATE_SUFFIX = (
+    "\n\nUPDATE MODE: an earlier checkpoint is already in the transcript. Consolidate it with the newer "
+    "history into one updated summary; newer messages override stale facts, resolved items move out of "
+    "Next Steps, and still-valid facts are carried forward without restating them as new discoveries.")
+COMPACT_NUDGE = (
+    "Your previous reply did not use the required summary template. Return only the summary with the exact "
+    "section headings (## Primary Task, ## Recent Work, ## Key Decisions & User Feedback, ## Errors & Fixes, "
+    "## Current State, ## Next Steps, and ## Durable Facts when applicable). Do not call tools.")
+COMPACT_SECTIONS = ("## Primary Task", "## Recent Work", "## Key Decisions", "## Errors",
+                    "## Current State", "## Next Steps")
 
 ON_COMPACTION_NOTE = (
     "This session was auto-compacted: everything above this point is a summary of the "
@@ -776,11 +786,136 @@ class Session:
         self.active_model = ""     # "model · role" while a /delegate role (planner/worker) is working; "" otherwise
         self.active_config = None  # that model's profile; meaningful only while active_model is set
         self._usage_msgs = 0       # len(messages) when the request behind last_usage was sent
+        self._usage_model = ""     # model key that produced last_usage (token counts are per model)
+        self._usage_sig = ""       # request shape (system + tools) that produced last_usage
+        self._profile_overrides: dict[str, dict] = {}   # session-only per-profile overrides (context window, model, …)
+        self._settings_overrides: dict[str, object] = {}   # session-only [settings] overrides
+        self._context_manifest: list[dict] = []   # deterministic compaction archive index (lossless recall)
+        try:
+            from . import config as config_mod
+            self._config_sig = self._config_signature(config_mod.CONFIG_FILE)
+        except Exception:  # noqa: BLE001
+            self._config_sig = None
         self._pending: list[str] = []          # messages the user typed while a turn was running
         self._pending_lock = threading.Lock()
         self._stop = threading.Event()
         LIVE_SESSIONS.add(self)    # main.leave_without_waiting() cancels whatever is still running on exit
         self._tool_ctx = None  # bind with bind_tool_ctx() before run_turn
+
+    # ---------------------------------------------------------------- model / config
+
+    @staticmethod
+    def _model_key(mc) -> tuple:
+        """Identity of the model behind a profile (not the profile name): token counts are per model."""
+        return (getattr(mc, "provider", ""), getattr(mc, "model", ""), getattr(mc, "base_url", ""))
+
+    def set_model_config(self, mc) -> None:
+        """Switch the session's model profile, dropping token counts measured by a different model."""
+        old = getattr(self, "model_config", None)
+        if old is not None and self._model_key(old) != self._model_key(mc):
+            self.last_usage = {}
+            self._usage_msgs = 0
+            self._usage_model = ""
+        self.model_config = mc
+
+    @staticmethod
+    def _config_signature(path):
+        try:
+            st = path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _reload_config_if_changed(self) -> None:
+        """Pick up per-profile edits made by another hexiel window at the next turn boundary.
+        Only model profiles are refreshed (session-only settings stay this chat's); session-only
+        overrides for a profile win over the file."""
+        try:
+            from . import config as config_mod
+            sig = self._config_signature(config_mod.CONFIG_FILE)
+            if sig is None or sig == getattr(self, "_config_sig", None):
+                return
+            self._config_sig = sig
+            cfg = config_mod.load_config()
+            name = self.model_config.name
+            mc = cfg.models.get(name)
+            if mc is None:
+                return
+            overrides = getattr(self, "_profile_overrides", {}).get(name)
+            if overrides:
+                import dataclasses
+                mc = dataclasses.replace(mc, **overrides)
+            changed = (mc.context_window != self.model_config.context_window
+                       or mc.num_ctx != self.model_config.num_ctx
+                       or mc.max_output_tokens != self.model_config.max_output_tokens
+                       or self._model_key(mc) != self._model_key(self.model_config))
+            if changed:
+                self.set_model_config(mc)
+                self.on_event("note", f"↻ reloaded profile {name} from config "
+                                      f"(context window {self.effective_window():,})")
+            # refresh [settings] changed by another window, keeping session-only overrides
+            import dataclasses as _dc
+            overrides = getattr(self, "_settings_overrides", {})
+            settings_changed = False
+            for f in _dc.fields(self.settings):
+                if f.name in ("auto_approve", "guard_commits") or f.name in overrides:
+                    continue
+                val = getattr(cfg.settings, f.name, None)
+                if val is not None and getattr(self.settings, f.name, None) != val:
+                    setattr(self.settings, f.name, val)
+                    settings_changed = True
+            if settings_changed:
+                self.on_event("note", "↻ reloaded settings from config")
+        except (Exception, SystemExit):  # noqa: BLE001 - a broken config must never stop a running chat
+            pass
+
+    def effective_window(self, mc=None) -> int:
+        """The context window actually available to a model: profile context_window, capped by
+        Ollama's num_ctx when pinned."""
+        mc = mc or self.model_config
+        window = max(int(getattr(mc, "context_window", 0) or 0), 1)
+        num_ctx = int(getattr(mc, "num_ctx", 0) or 0)
+        if num_ctx > 0:
+            window = min(window, num_ctx)
+        input_cap = int(getattr(mc, "input_window", 0) or 0)
+        if input_cap > 0:
+            window = min(window, input_cap)
+        # provider working-context caps (OpenCode keeps a cost-effective ceiling below huge catalog windows)
+        provider = str(getattr(mc, "provider", "")).lower()
+        model = str(getattr(mc, "model", "")).lower()
+        if provider == "anthropic" and "claude" in model:
+            window = min(window, 432_000)
+        elif provider == "openai":
+            import re as _re
+            m = _re.match(r"gpt-(\d+)(?:\.(\d+))?", model)
+            if m:
+                major, minor = int(m.group(1)), int(m.group(2) or 0)
+                if major > 6 or (major == 6 and minor >= 1):
+                    window = min(window, 500_000)
+        return window
+
+    def output_reserve(self, mc=None) -> int:
+        """Room kept for the reply so prompt + max output cannot exceed the model's window."""
+        mc = mc or self.model_config
+        window = self.effective_window(mc)
+        want = max(int(getattr(mc, "max_output_tokens", 0) or 0), 0)
+        return min(want, max(256, window // 8), max(0, window // 2))
+
+    def prompt_window(self, mc=None) -> int:
+        """How many tokens the prompt (system + tools + history) may occupy."""
+        mc = mc or self.model_config
+        return max(1, self.effective_window(mc) - self.output_reserve(mc))
+
+    def request_max_output_tokens(self, mc=None) -> int:
+        """The reply limit fitted to the room this prompt actually leaves, with a 15% safety
+        margin for dense code (OpenCode's outputLimit idea). Never below 256 tokens."""
+        mc = mc or self.model_config
+        want = max(int(getattr(mc, "max_output_tokens", 0) or 0), 256)
+        window = self.effective_window(mc)
+        current = max(self.estimate_tokens(), self.tokens_now())
+        room = window - current - int(current * 0.15)
+        floor = min(1024, max(256, window // 4))
+        return max(min(want, max(floor, room)), 256)
 
     # ---------------------------------------------------------------- run turn
 
@@ -1065,6 +1200,7 @@ class Session:
     def _turn_body(self, user_text: str) -> None:
         from .tools import attach_images
         from . import custom_tools                 # tools hexiel wrote for itself: sync with disk
+        self._reload_config_if_changed()           # another window may have updated a profile's context window
         try:
             if custom_tools.refresh(self):
                 self.on_event("note", "🔄 made tools refreshed from .hexiel/tools")
@@ -1124,7 +1260,7 @@ class Session:
         if shown:
             entry["attachments"] = [{k: a[k] for k in ("kind", "name", "path", "w", "h", "pages") if k in a} for a in shown]
         from . import instructions as instructions_mod
-        topics = instructions_mod.relevant(self.cwd, user_text, self.model_config.context_window,
+        topics = instructions_mod.relevant(self.cwd, user_text, self.effective_window(),
                                            self.__dict__.setdefault("_instr_sent", set()))
         if topics:
             entry["content"] += f"\n\n[project instructions relevant to this request]\n{topics}"
@@ -1165,7 +1301,7 @@ class Session:
         self.__dict__["_turn_boot_model"] = prev_mc.name
         self.__dict__.pop("_idle_token", None)   # any pending idle compaction is no longer wanted
         self._model_activity_at = time.time()
-        self.model_config = mc
+        self.set_model_config(mc)
         turn = {"tools": 0, "used_todo": False, "item": None, "ok": False, "nudges": 0}
         self.__dict__.pop("_fallback_tried", None)  # a new turn starts at the first link again
         self._provider_override = None   # a fallback switch already changed model_config
@@ -1186,7 +1322,9 @@ class Session:
                 except Exception:  # noqa: BLE001 - help is a bonus, never a reason to stop
                     pass
                 if self.compaction_needed() and not self.compacting:
-                    self.compact(self._provider_override or provider)
+                    self._compact_or_fit(self._provider_override or provider)
+                elif not self.compacting:
+                    self._maybe_precompute(self._provider_override or provider)
                 self._supersede_reads()
                 from . import masking
                 masking.stub_args_in_place(          # old write/edit bodies are on disk: stop re-sending them
@@ -1313,11 +1451,12 @@ class Session:
                             self.on_event("tool_result", call, entry["content"], entry.get("is_error", False))
                         self._auto_todo_step(user_text, call, assistant, turn)
                 else:
-                    for call in calls:
+                    for idx, call in enumerate(calls):
                         if self._stop.is_set():
-                            self._append_tool_results(calls[calls.index(call):])
+                            self._append_tool_results(calls[idx:])
                             self.on_event("turn_end", aborted=True)
                             return
+                        self.__dict__["_tool_batch"] = max(1, len(calls) - idx)
                         self._execute_tool(call)
                         self._auto_todo_step(user_text, call, assistant, turn)
                 turn["idle"] = 0                          # it acted: the keep-going allowance starts over
@@ -1329,7 +1468,7 @@ class Session:
         finally:
             self._restore_weather_note()
             if self.model_config is not prev_mc and self._provider_override is None:
-                self.model_config = prev_mc      # the overflow model ran this request only
+                self.set_model_config(prev_mc)      # the overflow model ran this request only
             consult.end_burst(self, "request finished")      # always hand the next request back to the cheap model
             self._auto_todo_finish(turn)
             if turn["ok"]:
@@ -1416,13 +1555,15 @@ class Session:
         and switching to the fallback profile when a limit won't reset soon."""
         attempt = 0
         timeouts = 0
-        recovered = False
+        overflow_attempts = 0
+        shrink_steps = (0.85, 0.7, 0.5, 0.35)
         while True:
             stop = self._budget_stop()
             if stop:
                 from . import availability
                 availability.mark(self.model_config, "budget", stop, self.settings)
                 if self._switch_to_fallback(stop):
+                    self._fit_after_model_switch(provider)
                     continue
                 self._provider_error = stop
                 self.__dict__["_error_kind"] = "budget"       # the 💸 note already said why: views don't repeat it
@@ -1446,6 +1587,7 @@ class Session:
                         cool_down(self.model_config.name, None)       # ...and don't re-probe it every turn
                         if self._switch_to_fallback(str(exc)):
                             attempt, timeouts = 0, 0
+                            self._fit_after_model_switch(provider)
                             continue
                     if timeouts >= MAX_TIMEOUT_RETRIES:
                         self._provider_error = (f"{exc} — the model server accepted the request but never answered "
@@ -1455,6 +1597,7 @@ class Session:
                     if wait is None:
                         if chain_ready and self._switch_to_fallback(str(exc)):
                             attempt, timeouts = 0, 0
+                            self._fit_after_model_switch(provider)
                             continue
                         self._provider_error = explain_mod.explain(str(exc), self.model_config)
                         return {"role": "assistant", "content": ""}
@@ -1470,6 +1613,7 @@ class Session:
                     availability.note_failure(self.model_config, exc, self.settings)   # every chain skips the account
                     if self._switch_to_fallback(str(exc)):
                         attempt = 0
+                        self._fit_after_model_switch(provider)
                         continue
                     self._provider_error = explain_mod.explain(str(exc), self.model_config) + (
                         "" if self.settings.auto_resume else " (auto-resume is off)")
@@ -1480,28 +1624,36 @@ class Session:
                 self.on_event("resumed")
                 attempt += 1
             except llm.ProviderError as exc:
-                # a context-window rejection must not fail the turn: compact once and retry a single
-                # time. Recovery has a deterministic floor (Cline's overflowRecovery rule — a summary
-                # model call could fail the very same way), so _mech_trim_overflow trims by hand when
-                # compaction did not leave the request small enough.
-                if recovered or not llm.is_context_overflow(str(exc)):
+                # a context-window rejection must not fail the turn: compact/trim and retry with a
+                # progressively smaller target (OpenCode's SHRINK_STEPS idea), never resending the
+                # exact rejected prompt unchanged.
+                if overflow_attempts >= len(shrink_steps) or not llm.is_context_overflow(str(exc)):
                     from . import availability
                     if availability.note_failure(self.model_config, exc, self.settings) is not None:
                         # a rejected key or an empty account: the next model in the chain, not a dead turn
                         cool_down(self.model_config.name, None)
                         if self._switch_to_fallback(explain_mod.explain(str(exc), self.model_config)):
                             attempt, timeouts = 0, 0
+                            self._fit_after_model_switch(provider)
                             continue
                     self._provider_error = explain_mod.explain(str(exc), self.model_config)
                     return {"role": "assistant", "content": ""}
-                recovered = True
+                rejected = max(self.estimate_tokens(), self.tokens_now())
+                step = shrink_steps[overflow_attempts]
+                overflow_attempts += 1
+                target = max(1, int(rejected * step))
                 self.on_event("note", "✂ the request exceeds the model's context window — "
-                                      "compacting and retrying once")
-                try:
-                    self.compact(self._provider_override or provider)               # elision first, then a summary (either may be enough)
-                except Exception:                        # noqa: BLE001 - the deterministic trim still applies
-                    pass
-                self._mech_trim_overflow()
+                                      f"compacting to {int(step * 100)}% and retrying "
+                                      f"({overflow_attempts}/{len(shrink_steps)})")
+                if overflow_attempts == 1:
+                    try:
+                        self.compact(self._provider_override or provider)
+                    except Exception:                    # noqa: BLE001 - deterministic trim is the floor
+                        pass
+                if self.compaction_needed() or self.estimate_tokens() >= rejected:
+                    self._mech_trim_overflow(target)
+                if self.estimate_tokens() >= rejected:
+                    self._force_fit(max(1, int(self.prompt_window() * 0.5)))
                 continue
 
     def _interruptible(self, stream, provider):
@@ -1676,10 +1828,22 @@ class Session:
             self.on_event("fallback", self.model_config.name, name, reason[:200])
             if failing == boot:                       # only an actual switch makes it the failed primary
                 self.__dict__.setdefault("_failed_over_from", failing)
-            self.model_config = fallback
+            self.set_model_config(fallback)
             self._provider_override = provider
             return True
         return False
+
+    def _fit_after_model_switch(self, provider=None) -> None:
+        """A smaller model may have a much smaller context window: compact/trim before the retry."""
+        if self.compacting or not self.compaction_needed():
+            return
+        prov = self._provider_override or provider
+        if prov is None:
+            try:
+                prov = llm.make_provider(self.model_config, self.settings)
+            except Exception:  # noqa: BLE001
+                prov = None
+        self._compact_or_fit(prov)
 
     def _tool_defs(self) -> list:
         from . import digest
@@ -1724,13 +1888,14 @@ class Session:
         if repair_tool_pairs(self.messages):     # e.g. a chat saved mid-command, then resumed
             self.save()
         sent = len(self.messages)       # the prompt covers exactly these messages
+        request_sig = self._request_signature()
         from . import modelbusy
         slot = modelbusy.enter(self.model_config, lambda t: self.on_event("note", t),
                                 self.parent_id or self.id)
         try:
             stream = provider.stream(self.messages, self.request_system(), tool_defs,
                                      model=self.model_config.model,
-                                     max_output_tokens=self.model_config.max_output_tokens,
+                                     max_output_tokens=self.request_max_output_tokens(),
                                      extra_body=self.model_config.extra_body,
                                      timeout=self.settings.request_timeout,
                                      echo_reasoning=self.model_config.echo_reasoning,
@@ -1770,6 +1935,8 @@ class Session:
                             usage["cached_tokens"] = detail["cached_tokens"]
                         self.last_usage = usage
                         self._usage_msgs = sent
+                        self._usage_model = self._model_key(self.model_config)
+                        self._usage_sig = request_sig
                         self.record_usage(self.model_config.model, usage)
                         t = self.usage_totals
                         t["requests"] += 1
@@ -1907,7 +2074,7 @@ class Session:
             return False
         return True
 
-    def _run_tool(self, call: dict, tool) -> tuple[dict, float]:
+    def _run_tool(self, call: dict, tool, batch: int = 1) -> tuple[dict, float]:
         """Hooks, cache, snapshot, run, digest — for one screened call. Returns (message, elapsed);
         elapsed 0.0 marks a cache hit. History is written by the caller, so the parallel path can
         land results in call order."""
@@ -1925,10 +2092,10 @@ class Session:
             stamp = cache_stamp(tool.name, call["arguments"], self.tool_ctx)
             prior = self.tool_ctx.result_cache.get(cache_key)
             if prior is not None and prior[0] == stamp and self._still_in_history(prior[2]):
-                return self._tool_message(
-                    call, "(unchanged since the identical earlier call — see that result above)"
-                    if tool.name in ("read", "outline") else
-                    prior[1].text + "\n(cached — identical earlier call this session, nothing changed since)"), 0.0
+                cached = ("(unchanged since the identical earlier call — see that result above)"
+                          if tool.name in ("read", "outline") else
+                          prior[1].text + "\n(cached — identical earlier call this session, nothing changed since)")
+                return self._tool_message(call, self._cap_tool_output(cached, batch)), 0.0
         self._snapshot(tool.name, call["arguments"])
         started = time.time()
         coerced, coerce_error = _coerce_args(tool, call["arguments"])
@@ -1980,7 +2147,8 @@ class Session:
             if tool.name == "read" and prior is not None and self._still_in_history(prior[2]):
                 shown = _read_delta(prior[1].text, result.text) or shown     # a re-read after edits: just the changes
             self.tool_ctx.result_cache[cache_key] = (stamp, result, call.get("id"))
-        entry = self._tool_message(call, shown.text, result.is_error, getattr(result, "images", None))
+        shown_text = self._cap_tool_output(shown.text, batch)
+        entry = self._tool_message(call, shown_text, result.is_error, getattr(result, "images", None))
         outputs = [str(p) for p in (getattr(result, "outputs", None) or []) if p]
         if outputs:
             entry["outputs"] = outputs                    # the views show these files (never sent to a model)
@@ -2016,7 +2184,8 @@ class Session:
                 self.on_event("tool_result", call, "denied by user", True)
                 return
         self.on_event("tool_call", call)
-        entry, elapsed = self._run_tool(call, tool)
+        batch = int(self.__dict__.pop("_tool_batch", 1) or 1)
+        entry, elapsed = self._run_tool(call, tool, batch=batch)
         self.messages.append(entry)
         if entry.get("outputs"):
             self.on_event("outputs", call, entry["outputs"])     # before tool_result: views attach them to its line
@@ -2033,7 +2202,7 @@ class Session:
                 tool, rule, needs_ask, guarded, refusal = self._screen(call)
                 if refusal is not None:
                     return self._tool_message(call, refusal[0], refusal[1])
-                return self._run_tool(call, tool)[0]
+                return self._run_tool(call, tool, batch=len(calls))[0]
             except Exception as exc:      # noqa: BLE001 - fault isolation: a sibling's crash is contained
                 return self._tool_message(call, f"error: could not run {call.get('name')} in parallel: "
                                                 f"{exc!r}", True)
@@ -2330,11 +2499,75 @@ class Session:
 
     def tokens_now(self) -> int:
         """Size of the next request's prompt: the server's exact count for the last request, plus an
-        estimate of everything appended since (the reply and tool results are not in that count)."""
+        estimate of everything appended since (the reply and tool results are not in that count).
+        Counts are model-specific: after a switch to another model, estimate afresh."""
         usage = self.last_usage.get("prompt_tokens") if self.last_usage else 0
+        if usage and self._usage_model and self._usage_model != self._model_key(self.model_config):
+            usage = 0
+        if usage and getattr(self, "_usage_sig", "") and self._usage_sig != self._request_signature():
+            usage = 0
         if usage:
             return usage + self._msgs_tokens(self.messages[self._usage_msgs:])
         return self.estimate_tokens()
+
+    def _request_signature(self) -> str:
+        """Fingerprint of the request shape (model, system prompt, offered tool names) so a measured
+        token count is only trusted while the same shape is sent."""
+        import hashlib
+        h = hashlib.sha256()
+        mc = self.model_config
+        h.update(repr(self._model_key(mc)).encode())
+        h.update(self.request_system().encode("utf-8", "replace"))
+        try:
+            names = [t.name for t in self.offered_tools()]
+        except Exception:  # noqa: BLE001
+            names = []
+        h.update(repr(names).encode())
+        return h.hexdigest()[:24]
+
+    def usage_split(self) -> tuple[int, int]:
+        """(measured, estimated) prompt tokens for the next request; measured is the provider's
+        count for the unchanged prefix, estimated is everything appended or changed since."""
+        if not self.last_usage:
+            return 0, self.estimate_tokens()
+        usage = self.last_usage.get("prompt_tokens") or 0
+        if (self._usage_model and self._usage_model != self._model_key(self.model_config)) or \
+                (getattr(self, "_usage_sig", "") and self._usage_sig != self._request_signature()):
+            return 0, self.estimate_tokens()
+        measured = int(usage)
+        estimated = self._msgs_tokens(self.messages[self._usage_msgs:]) if usage else 0
+        return measured, estimated
+
+    def _baseline_tokens(self) -> int:
+        """Fixed prompt overhead: system prompt + offered tool schemas (no history)."""
+        return max(0, self.estimate_tokens() - self._msgs_tokens(self.messages))
+
+    def _baseline_blocks_compaction(self) -> bool:
+        return self._baseline_tokens() >= self.compaction_threshold_tokens()
+
+    def _compact_or_fit(self, provider) -> None:
+        """Auto-compaction entry: summarize when history is reducible; if fixed overhead alone is
+        already over the threshold, warn once and trim only to the real prompt window."""
+        if self.compacting or not self.compaction_needed():
+            return
+        if self._baseline_blocks_compaction():
+            key = (self.model_config.name, self.effective_window())
+            warned = self.__dict__.setdefault("_baseline_warned", set())
+            if key not in warned:
+                warned.add(key)
+                self.on_event("note", f"⚠ system prompt + tool schemas alone use ~{self._baseline_tokens():,} tokens, "
+                                      f"over this model's compaction point ({self.prompt_window():,}-token prompt window) "
+                                      "— skipping summary compaction; use a larger window or fewer tools")
+            hard = max(self._baseline_tokens() + 64, int(self.prompt_window() * 0.95))
+            if self.estimate_tokens() > hard:
+                self._force_fit(hard)
+            return
+        try:
+            self.compact(provider)
+        except Exception:  # noqa: BLE001 - deterministic trim is the floor
+            pass
+        if self.compaction_needed():
+            self._force_fit()
 
     def estimate_tokens(self) -> int:
         return llm.est_tokens(self.request_system()) + self._tool_schema_tokens() + self._msgs_tokens(self.messages)
@@ -2365,11 +2598,84 @@ class Session:
         except Exception:                    # noqa: BLE001 - a view must never break a test run
             pass
 
+    def compaction_threshold_tokens(self, mc=None) -> int:
+        """The prompt size at which auto-compaction triggers: compact_buffer ("20%" or tokens)
+        when configured, else compact_threshold of the prompt window."""
+        mc = mc or self.model_config
+        buf = str(getattr(self.settings, "compact_buffer", "") or "").strip()
+        if buf:
+            window = self.effective_window(mc)
+            if buf.endswith("%"):
+                try:
+                    share = float(buf[:-1]) / 100.0
+                    if 0 < share < 1:
+                        return max(1, min(self.prompt_window(mc), int(window * (1 - share))))
+                except ValueError:
+                    pass
+            else:
+                try:
+                    reserve = int(float(buf))
+                    if 0 < reserve < window:
+                        return max(1, min(self.prompt_window(mc), window - reserve))
+                except ValueError:
+                    pass
+        return max(1, int(self.prompt_window(mc) * mc.compact_share(self.settings.compact_threshold)))
+
     def compaction_needed(self) -> bool:
         if not self.messages:
             return False
         current = max(self.estimate_tokens(), self.tokens_now())
-        return current >= self.model_config.context_window * self.model_config.compact_share(self.settings.compact_threshold)
+        return current >= self.compaction_threshold_tokens()
+
+    def _prune_spill_dir(self, out_dir: Path) -> None:
+        """Keep the spill directory bounded: drop files older than 7 days, then the oldest over 200."""
+        try:
+            files = sorted((f for f in out_dir.iterdir() if f.is_file()),
+                           key=lambda f: f.stat().st_mtime, reverse=True)
+            now = time.time()
+            for i, f in enumerate(files):
+                try:
+                    if i >= 200 or now - f.stat().st_mtime > 7 * 86400:
+                        f.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _spill_tool_output(self, text: str, name: str = "tool") -> str:
+        """Save a full oversized tool result so the model can still read it in ranges."""
+        try:
+            out_dir = Path(home_data_dir()) / "tool-output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            self._prune_spill_dir(out_dir)
+            path = out_dir / f"{uuid.uuid4().hex[:12]}-{name}.txt"
+            path.write_text(text)
+            return str(path)
+        except OSError:
+            return ""
+
+    def _cap_tool_output(self, text: str, batch: int = 1) -> str:
+        """Keep a tool result from swallowing the model's context window by itself. The cap scales
+        with the effective prompt window and is divided across a parallel batch; the full text is
+        spilled to a file with a note so nothing is lost."""
+        if not text:
+            return text
+        try:
+            from .tools import MAX_OUTPUT
+        except Exception:  # noqa: BLE001
+            MAX_OUTPUT = 30_000
+        window = self.prompt_window()
+        used = self.estimate_tokens()
+        remaining = max(220, window - used)
+        share_tokens = max(220, int(min(window * 0.28 / max(1, batch), remaining * 0.6)))
+        max_chars = max(1200, min(MAX_OUTPUT, share_tokens * 4))
+        if len(text) <= max_chars:
+            return text
+        spilled = self._spill_tool_output(text)
+        where = f" full {len(text):,} chars saved at {spilled} — read it in ranges for more." if spilled else ""
+        return (text[:max_chars]
+                + f"\n\n... [output clipped to {max_chars:,} chars (~{share_tokens:,} tokens) to fit the model's "
+                  f"{self.effective_window():,}-token context window;{where}]")
 
     SUPERSEDE_MIN_CHARS = 64 * 1024     # a history rewrite invalidates the prompt cache from that block on:
                                         # only rewrite when the reclaim justifies the one cache miss
@@ -2409,19 +2715,153 @@ class Session:
                               f"(~{reclaim // 1024} KB reclaimed for the context window)")
         self.save()
 
-    def _mech_trim_overflow(self) -> None:
-        """Deterministic overflow recovery: summary compaction can fail exactly when the window is full,
-        so if the request is still too big, keep only the newest tail worth ~55% of the window and drop
-        the middle outright (used only by the overflow retry — never by the ordinary compaction flow)."""
-        if self.messages and not self.compaction_needed():
-            return
-        split = self._split_by_budget(self.messages, int(self.model_config.context_window * 0.55))
-        if not split or split >= len(self.messages):
-            return
-        dropped = len(self.messages[:split])
-        self.on_event("note", f"✂ {dropped} older message{'s' if dropped != 1 else ''} elided (overflow recovery)")
-        self.messages = self.messages[split:]
+    def _reset_usage(self) -> None:
         self.last_usage = {}
+        self._usage_msgs = 0
+        self._usage_model = ""
+        self._usage_sig = ""
+
+    def context_recall(self, query: str = "", blob_id: str = "", limit: int = 5, max_chars: int = 4000) -> str:
+        from . import dcompact
+        return dcompact.recall(self, query=query, blob_id=blob_id, limit=limit, max_chars=max_chars)
+
+    def restore_context(self, snapshot_id: str) -> bool:
+        """Undo a deterministic compaction using its archived session snapshot."""
+        import json as _json
+        from . import dcompact
+        raw = dcompact.get_blob(snapshot_id)
+        if not raw:
+            return False
+        try:
+            msgs = _json.loads(raw)
+        except ValueError:
+            return False
+        if not isinstance(msgs, list):
+            return False
+        self.messages = msgs
+        self._reset_usage()
+        self.save()
+        return True
+
+    def _force_fit(self, target_tokens: int | None = None, keep_prefix: int = 0) -> bool:
+        """Deterministically shrink the history until it fits `target_tokens` (default: the model's
+        compaction threshold). Unlike summary compaction this always makes progress: elide old
+        tool output, clip oversized tool results, drop the oldest whole rounds, then clip remaining
+        text. Tool results stay attached to their calls. Returns True when the history fits."""
+        if not self.messages:
+            return True
+        threshold = self.compaction_threshold_tokens()
+        target = int(target_tokens) if target_tokens is not None else threshold
+        baseline = max(0, self.estimate_tokens() - self._msgs_tokens(self.messages))
+        target = max(target, baseline + 64)       # system prompt + tools alone cannot be trimmed here
+        changed = False
+
+        def fits() -> bool:
+            return self.estimate_tokens() <= target
+
+        # 1. old tool results before the newest assistant tool round become one-line stamps
+        rounds = [i for i, m in enumerate(self.messages)
+                  if m.get("role") == "assistant" and m.get("tool_calls")]
+        last_round = rounds[-1] if rounds else len(self.messages)
+        for m in self.messages[:last_round]:
+            if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > 160:
+                m["content"] = f"[prior tool output elided: ~{len(m['content'])} chars]"
+                m.pop("images", None)
+                changed = True
+        if fits():
+            if changed:
+                self._reset_usage()
+            return True
+
+        # 2. clip oversized tool results (oldest first, progressively harder)
+        for limit in (4000, 1500, 600):
+            for m in self.messages:
+                if fits():
+                    break
+                if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > limit:
+                    orig = m["content"]
+                    m["content"] = orig[:limit] + f"\n... [clipped {len(orig) - limit:,} chars to fit the context window]"
+                    m.pop("images", None)
+                    changed = True
+            if fits():
+                break
+        if fits():
+            if changed:
+                self._reset_usage()
+            return True
+
+        # 3. drop the oldest complete units, protecting the leading prefix (e.g. a new
+        #    auto-compaction summary), the newest real user message and the newest assistant round
+        keep = max(0, min(int(keep_prefix), len(self.messages)))
+        user_idx = [i for i, m in enumerate(self.messages)
+                    if m.get("role") == "user"
+                    and not str(m.get("content", "")).startswith("<auto-compaction>")]
+        newest_user = user_idx[-1] if user_idx else len(self.messages)
+        rounds = [i for i, m in enumerate(self.messages)
+                  if m.get("role") == "assistant" and m.get("tool_calls")]
+        newest_round = rounds[-1] if rounds else len(self.messages)
+        protected = [x for x in (newest_user, newest_round) if keep <= x < len(self.messages)]
+        protect_from = min(protected) if protected else len(self.messages)
+        while not fits() and len(self.messages) > keep + 2 and keep < protect_from:
+            i = keep
+            first = self.messages[i]
+            if first.get("role") == "assistant" and first.get("tool_calls"):
+                j = i + 1
+                while j < len(self.messages) and self.messages[j].get("role") == "tool":
+                    j += 1
+                if j > protect_from:
+                    break                        # never eat into the protected newest round/user
+                del self.messages[i:j]
+            else:
+                del self.messages[i]
+            while keep < len(self.messages) and self.messages[keep].get("role") == "tool":
+                del self.messages[keep]          # never leave an orphaned tool result after the prefix
+            changed = True
+        if fits():
+            if changed:
+                self._reset_usage()
+            return True
+
+        # 4. last resort: clip the remaining text fields, tool/assistant first and user text last
+        order = sorted(range(len(self.messages)),
+                       key=lambda i: (self.messages[i].get("role") == "user", i))
+        for limit in (1000, 400, 160):
+            for i in order:
+                if fits():
+                    break
+                if i >= len(self.messages):
+                    continue
+                m = self.messages[i]
+                val = m.get("content")
+                if isinstance(val, str) and len(val) > limit:
+                    m["content"] = val[:limit] + "\n… [clipped to fit the context window]"
+                    m.pop("images", None)
+                    changed = True
+            if fits():
+                break
+        if changed:
+            self._reset_usage()
+        return fits()
+
+    def _mech_trim_overflow(self, target_tokens: int | None = None) -> None:
+        """Deterministic overflow recovery: summary compaction can fail exactly when the window is full,
+        so if the request is still too big, keep only the newest tail worth ~55% of the window (or the
+        given shrink target) and trim oversized messages outright."""
+        if self.messages and not self.compaction_needed() and target_tokens is None:
+            return
+        before_n = len(self.messages)
+        before = self.estimate_tokens()
+        target = int(target_tokens) if target_tokens is not None else int(self.prompt_window() * 0.55)
+        fitted = self._force_fit(target)
+        if len(self.messages) < before_n:
+            dropped = before_n - len(self.messages)
+            self.on_event("note", f"✂ {dropped} older message{'s' if dropped != 1 else ''} elided (overflow recovery)")
+        elif self.estimate_tokens() < before:
+            self.on_event("note", "✂ oversized tool output clipped (overflow recovery)")
+        if not fitted:
+            self.on_event("note", "⚠ system prompt + tool schemas alone nearly fill this model's context window — "
+                                  "use a larger context window or fewer tools")
+        self._reset_usage()
         self.save()
 
     # ---------------------------------------------------------------- idle compaction (cache-TTL aligned)
@@ -2454,9 +2894,12 @@ class Session:
         try:
             provider = self._provider_override or llm.make_provider(self.model_config, self.settings)
         except Exception:               # noqa: BLE001 - compaction needs a provider; without one, skip
-            return
+            provider = None
         try:
-            self.compact(provider)
+            if provider is None:
+                self._force_fit()
+            else:
+                self.compact(provider)
         except Exception:               # noqa: BLE001 - an idle compaction must never disturb anything
             pass
 
@@ -2483,6 +2926,105 @@ class Session:
                 elided += 1
         return elided
 
+    def _pinned_runtime(self) -> str:
+        """Running timers, background shell tasks and helper sessions pinned into a checkpoint so a
+        weak summarizer cannot lose live work (OpenCode pins background work too)."""
+        lines = []
+        try:
+            from . import timers as timers_mod
+            for t in sorted(timers_mod.live(self), key=lambda t: t["ends"])[:10]:
+                lines.append(f"- timer: {timers_mod.describe(t)}")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from . import tools as tools_mod
+            tasks = list(getattr(tools_mod, "_TASKS", {}).values())
+            running = [t for t in tasks if getattr(t, "running", lambda: False)()]
+            for t in running[:10]:
+                lines.append(f"- background task {getattr(t, 'id', '?')}: {getattr(t, 'label', '')[:120]}")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            helpers = list(getattr(self, "_helpers", ()) or ())
+            for h in helpers[:10]:
+                lines.append(f"- subagent: {getattr(h, 'id', '?')} cwd={getattr(h, 'cwd', '')}")
+        except Exception:  # noqa: BLE001
+            pass
+        return "\n".join(lines)
+
+    def _maybe_precompute(self, provider) -> None:
+        """Start a background summary when the prompt is within a fixed lead of the threshold
+        (OpenCode's precompute idea). The held summary is used only if the head it covers is
+        still an exact prefix when compaction actually runs."""
+        if not getattr(self.settings, "background_compaction", True):
+            return
+        if str(getattr(self.settings, "compaction_engine", "auto")).lower() == "python":
+            return
+        if self.__dict__.get("_precomputing"):
+            return
+        threshold = self.compaction_threshold_tokens()
+        current = max(self.estimate_tokens(), self.tokens_now())
+        lead = min(60_000, max(1_000, int(threshold * 0.25)))
+        if not (threshold - lead <= current < threshold):
+            return
+        held = self.__dict__.get("_precomputed_summary")
+        if held and held.get("head_hash") and held.get("count") == len(self.messages):
+            return
+        if self.__dict__.get("_precompute_failures", 0) >= 2:
+            return
+        messages = [dict(m) for m in self.messages]
+        split = self._turn_split(messages)
+        window = self.prompt_window()
+        if split <= 0 or self._msgs_tokens(messages[split:]) > window * 0.45:
+            inner = self._split_by_budget(messages, int(window * 0.3))
+            if inner > split:
+                split = inner
+        if split <= 0:
+            split = self._split_by_budget(messages, int(window * 0.35))
+        if split <= 0:
+            return
+        head = messages[:split]
+        import hashlib
+        head_hash = hashlib.sha256(json.dumps(head, sort_keys=True, default=str).encode()).hexdigest()
+        previous_summary = str(messages[0].get("content", "")).startswith(
+            ("<auto-compaction>", "<deterministic-compaction>"))
+        prompt = COMPACT_PROMPT + (COMPACT_UPDATE_SUFFIX if previous_summary else "")
+        self.__dict__["_precomputing"] = True
+
+        def work():
+            try:
+                prov = provider
+                if prov is None:
+                    prov = llm.make_provider(self.model_config, self.settings)
+                mc = self.model_config
+                out_cap = min(mc.max_output_tokens, COMPACT_MAX_TOKENS)
+                avail = max(1000, self.prompt_window(mc) - out_cap - llm.est_tokens(prompt) - 256)
+                transcript = self._transcript(head, budget_chars=avail * 4)
+                parts = []
+                stream = prov.stream(
+                    [{"role": "user", "content": transcript}], prompt, [],
+                    model=mc.model, max_output_tokens=out_cap,
+                    extra_body=mc.extra_body, timeout=self.settings.request_timeout,
+                    keep_alive=mc.keep_alive, num_ctx=mc.num_ctx)
+                for event, *payload in stream:
+                    if event == "text":
+                        parts.append(payload[0])
+                    elif event == "done" and payload and payload[0]:
+                        self.record_usage(mc.model, payload[0])
+                text = "".join(parts).strip()
+                if text:
+                    self.__dict__["_precomputed_summary"] = {
+                        "head_hash": head_hash, "count": len(messages), "split": split,
+                        "text": text, "at": time.time()}
+                else:
+                    self.__dict__["_precompute_failures"] = self.__dict__.get("_precompute_failures", 0) + 1
+            except Exception:  # noqa: BLE001 - background precompute is optional
+                self.__dict__["_precompute_failures"] = self.__dict__.get("_precompute_failures", 0) + 1
+            finally:
+                self.__dict__["_precomputing"] = False
+
+        threading.Thread(target=work, daemon=True, name="hexiel-precompute").start()
+
     def compact(self, provider, manual: bool = False) -> None:
         """Summarize the older history and replace it, Claude-Code style.
         First a free local step: stale tool outputs are stamped out of history;
@@ -2497,21 +3039,61 @@ class Session:
             self.save()
             return
         self.messages = messages  # elision stays in history either way
+        engine = str(getattr(self.settings, "compaction_engine", "auto") or "auto").lower()
+        if engine in ("auto", "python"):
+            try:
+                from . import dcompact
+                stats = dcompact.deterministic_compact(self, target_tokens=self.compaction_threshold_tokens(),
+                                                        manual=manual)
+            except Exception:  # noqa: BLE001 - deterministic pass is an optimization, never a blocker
+                stats = {"changed": False}
+            if stats.get("changed"):
+                if not self.compaction_needed() or engine == "python":
+                    if self.compaction_needed():
+                        self._force_fit()
+                    self.on_event("note", f"🗜 deterministic compaction: {stats['before']:,} → "
+                                          f"{stats['after']:,} tokens, {stats.get('archived', 0)} item(s) archived "
+                                          "losslessly (context_recall can fetch them)")
+                    self.on_event("compact_end", {"before": stats["before"], "after": stats["after"],
+                                                  "deterministic": True}, {})
+                    self.save()
+                    return
+                self.on_event("note", f"🗜 deterministic compaction reduced {stats['before']:,} → "
+                                      f"{stats['after']:,} tokens; summarizing the remainder")
+        elif engine == "python":
+            # deterministic only: still guarantee the window fits with the mechanical floor
+            if self.compaction_needed():
+                self._force_fit()
+                self.on_event("compact_end", {"before": self.estimate_tokens(), "after": self.estimate_tokens(),
+                                              "deterministic": True}, {})
+                self.save()
+            return
         split = self._turn_split(messages)
         # One very long agentic turn (100+ tool calls) can fill the window by itself. Then "the last 1-2
         # turns" is nearly everything: compacting would save ~nothing and re-trigger on the very next
         # step, over and over (each pass also invalidates the model server's prompt cache). Split inside
         # the turn instead, keeping only the newest messages.
-        window = self.model_config.context_window
+        window = self.prompt_window()
         in_turn = False
         if self._msgs_tokens(messages[split:]) > window * 0.45:
             inner = self._split_by_budget(messages, int(window * 0.3))
             if inner > split:
                 split, in_turn = inner, True
         if split == 0:
-            if not manual:
-                return
-            split = len(messages)  # forced: compact even without a clean boundary
+            if manual:
+                split = len(messages)  # forced: compact even without a clean boundary
+            else:
+                split = self._split_by_budget(messages, int(window * 0.35))
+                if split == 0:
+                    # nothing older to summarize (one huge tool round): deterministic trim instead
+                    before = self.estimate_tokens()
+                    self._force_fit()
+                    after = self.estimate_tokens()
+                    self.on_event("note", "✂ no older turn to summarize — trimmed oversized output to fit the context window")
+                    self.on_event("compact_end", {"before": before, "after": after,
+                                                  "dropped": 0, "kept": len(self.messages)}, {})
+                    self.save()
+                    return
         head, tail = messages[:split], messages[split:]
         if not head:
             self.on_event("compact_end", {}, {})
@@ -2520,25 +3102,66 @@ class Session:
         self.compacting = True
         self.on_event("compact_start")
         before = self.last_usage.get("prompt_tokens") or self.estimate_tokens()
-        transcript = self._transcript(head, budget_chars=int(window * 0.6) * 4)
         out_parts = []
         failure = None
         failed = None
+        previous_summary = str(messages[0].get("content", "")).startswith(
+            ("<auto-compaction>", "<deterministic-compaction>")) if messages else False
+        prompt = COMPACT_PROMPT + (COMPACT_UPDATE_SUFFIX if previous_summary else "")
+        held = self.__dict__.pop("_precomputed_summary", None)
+        import hashlib as _hashlib
+        head_hash = _hashlib.sha256(json.dumps(head, sort_keys=True, default=str).encode()).hexdigest()
+        used_precomputed = bool(held and held.get("head_hash") == head_hash and held.get("text"))
+        if used_precomputed:
+            out_parts = [held["text"]]
+            failure = None
+            self.on_event("note", "⚡ used the background summary prepared before compaction was due")
         try:
-            for mc, prov in self._compaction_models(provider):
+            for mc, prov in ([] if used_precomputed else self._compaction_models(provider)):
                 out_parts.clear()
                 try:
                     if mc is not self.model_config:
                         self.set_active_model(mc, "summarizing")
-                    stream = prov.stream(
-                        [{"role": "user", "content": transcript}], COMPACT_PROMPT, [],
-                        model=mc.model, max_output_tokens=min(mc.max_output_tokens, COMPACT_MAX_TOKENS),
-                        extra_body=mc.extra_body, timeout=self.settings.request_timeout)
-                    for event, *payload in self._interruptible(stream, prov):
-                        if event == "text":
-                            out_parts.append(payload[0])
-                        elif event == "done" and payload and payload[0]:
-                            self.record_usage(mc.model, payload[0])
+                    # the summarizer has its own window: fit the transcript to THAT model, and
+                    # shrink the transcript through the same steps if the provider rejects it
+                    out_cap = min(mc.max_output_tokens, COMPACT_MAX_TOKENS)
+                    avail = max(1000, self.prompt_window(mc) - out_cap - llm.est_tokens(prompt) - 256)
+                    for shrink in (1.0, 0.85, 0.7, 0.5, 0.35):
+                        out_parts.clear()
+                        transcript = self._transcript(head, budget_chars=max(800, int(avail * shrink)) * 4)
+                        try:
+                            stream = prov.stream(
+                                [{"role": "user", "content": transcript}], prompt, [],
+                                model=mc.model, max_output_tokens=out_cap,
+                                extra_body=mc.extra_body, timeout=self.settings.request_timeout,
+                                keep_alive=mc.keep_alive, num_ctx=mc.num_ctx)
+                            for event, *payload in self._interruptible(stream, prov):
+                                if event == "text":
+                                    out_parts.append(payload[0])
+                                elif event == "done" and payload and payload[0]:
+                                    self.record_usage(mc.model, payload[0])
+                            break
+                        except (llm.ProviderError, httpx.HTTPError) as exc:
+                            if llm.is_context_overflow(str(exc)) and shrink != 0.35:
+                                continue
+                            raise
+                    # validate the summary shape when it is long enough to be a real summary;
+                    # a model that skipped the template gets one reminder (never a hard failure)
+                    summary_text = "".join(out_parts).strip()
+                    if len(summary_text) >= 200 and not any(h in summary_text for h in COMPACT_SECTIONS):
+                        self.on_event("note", "…the summary skipped the required sections — asking once more")
+                        out_parts.clear()
+                        stream = prov.stream(
+                            [{"role": "user", "content": transcript},
+                             {"role": "user", "content": COMPACT_NUDGE}], prompt, [],
+                            model=mc.model, max_output_tokens=out_cap,
+                            extra_body=mc.extra_body, timeout=self.settings.request_timeout,
+                            keep_alive=mc.keep_alive, num_ctx=mc.num_ctx)
+                        for event, *payload in self._interruptible(stream, prov):
+                            if event == "text":
+                                out_parts.append(payload[0])
+                            elif event == "done" and payload and payload[0]:
+                                self.record_usage(mc.model, payload[0])
                     failure = None
                     break
                 except (llm.ProviderError, httpx.HTTPError) as exc:
@@ -2596,11 +3219,16 @@ class Session:
         todos = todo_mod.action_list({}, self.cwd)          # the todo list is the ground truth of the task:
         if not todos.startswith("(no todo list"):           # a weak summarizer can lose it, so pin it verbatim
             request += f"\n\nThe open todo list, unchanged by the compaction:\n{todos}"
+        pinned = self._pinned_runtime()
+        if pinned:
+            request += f"\n\nRunning work, unchanged by the compaction:\n{pinned}"
         compacted: list[dict] = [{"role": "user", "content":
                                   f"<auto-compaction>\n\n{summary}{request}\n</auto-compaction>\n\n"
                                   + ON_COMPACTION_NOTE}]
         self.messages = compacted + tail
-        self.last_usage = {}
+        self._reset_usage()
+        if self.compaction_needed():
+            self._force_fit(keep_prefix=1)       # a huge kept tail must still fit the window
         self.compacting = False
         after = self.estimate_tokens()
         self.on_event("compact_end", {"before": before, "after": after,
@@ -2646,39 +3274,136 @@ class Session:
 
     def _split_by_budget(self, messages: list[dict], budget: int) -> int:
         """Index where a tail worth about `budget` tokens begins, starting on an assistant message so a
-        tool result is never separated from the call that produced it. 0 when there is no such point."""
+        tool result is never separated from the call that produced it. The newest assistant round is
+        always included even when it alone exceeds the budget (0 only when no such boundary exists)."""
+        if not messages:
+            return 0
         used = 0
         start = len(messages)
-        while start > 0 and used + self._msgs_tokens(messages[start - 1:start]) <= budget:
+        while start > 0:
+            n = self._msgs_tokens(messages[start - 1:start])
+            if start < len(messages) and used + n > budget:
+                break
             start -= 1
-            used += self._msgs_tokens(messages[start:start + 1])
-        while start < len(messages) and messages[start]["role"] != "assistant":
-            start += 1
-        return start if 0 < start < len(messages) else 0
+            used += n
+        if start >= len(messages):
+            start = len(messages) - 1            # always include at least the newest message
+        # snap forward to an assistant boundary
+        snapped = start
+        while snapped < len(messages) and messages[snapped].get("role") != "assistant":
+            snapped += 1
+        if snapped < len(messages):
+            return snapped if snapped > 0 else 0
+        # no assistant after start: snap back to the newest assistant before start (keeps a whole round)
+        prev = start
+        while prev > 0 and messages[prev - 1].get("role") != "assistant":
+            prev -= 1
+        if prev > 0 and messages[prev - 1].get("role") == "assistant":
+            return prev - 1
+        return 0
 
     def _transcript(self, head: list[dict], budget_chars: int | None = None) -> str:
-        lines = ["Below is a conversation transcript. Summarize it per the instructions."]
-        tool_clip = 4000
-        if budget_chars:     # many tool results must still fit in the summarizer's own context window
-            tool_clip = max(300, min(4000, budget_chars // max(1, len(head))))
+        """Render the summarized history for the summarizer. When it does not fit, exchanges
+        are shortened oldest-first in levels (OpenCode's idea): full, tool outputs clipped,
+        tool outputs omitted / inputs clipped, user text only, omitted. The newest exchange is
+        never omitted, and the count of omitted older exchanges is stated."""
+        if not head:
+            return ""
+        groups: list[list[dict]] = []
         for msg in head:
-            role = msg["role"]
-            if role == "tool":
-                lines.append(f"[tool result] {msg.get('content', '')[:tool_clip]}")
-            elif msg.get("tool_calls"):
-                for call in msg["tool_calls"]:
-                    lines.append(f"[assistant -> {call['name']}] "
-                                 f"{json.dumps(call['arguments'])[:1500]}")
-                if msg.get("content", "").strip():
-                    lines.append(f"[assistant] {msg['content']}")
+            if msg.get("role") == "user" or not groups:
+                groups.append([msg])
             else:
-                body = f"[{role}] {msg.get('content', '')}"
-                if role == "assistant":
-                    body = body[:8000]
-                lines.append(body)
-        if len(lines) > 400:                      # keep the opening and the NEWEST work: the head is dropped from history
-            lines = lines[:2] + lines[-398:]
-        return COMPACT_PROMPT + "\n\n" + "\n".join(lines)
+                groups[-1].append(msg)
+
+        def clip(text: str, n: int) -> str:
+            if len(text) <= n:
+                return text
+            half = max(1, n // 2)
+            return text[:half] + f"\n[… {len(text) - n:,} chars omitted …]\n" + text[-half:]
+
+        def render_msg(msg: dict, level: int) -> str:
+            role = msg.get("role")
+            content = msg.get("content", "")
+            if not isinstance(content, str):
+                content = json.dumps(content, default=str)
+            if level >= 4:
+                return ""
+            if level >= 3 and role != "user":
+                return ""
+            if role == "tool":
+                if level >= 2:
+                    return "[tool result omitted]"
+                if level >= 1:
+                    return f"[tool result] {clip(content, 2000)}"
+                return f"[tool result] {content}"
+            if msg.get("tool_calls"):
+                if level >= 3:
+                    return ""
+                parts = []
+                for call in msg["tool_calls"]:
+                    arg = json.dumps(call.get("arguments", {}), default=str)
+                    if level >= 2:
+                        arg = clip(arg, 400)
+                    elif level >= 1:
+                        arg = clip(arg, 1200)
+                    parts.append(f"[assistant -> {call.get('name', 'tool')}] {arg}")
+                if content.strip() and level < 2:
+                    parts.append(f"[assistant] {clip(content, 2000 if level >= 1 else 8000)}")
+                return "\n".join(parts)
+            if role == "assistant":
+                if level >= 3:
+                    return ""
+                if level >= 2:
+                    return f"[assistant] {clip(content, 800)}"
+                if level >= 1:
+                    return f"[assistant] {clip(content, 2000)}"
+                return f"[assistant] {content[:8000]}"
+            if level >= 3:
+                return f"[user] {clip(content, 2000)}"
+            if level >= 1:
+                return f"[user] {clip(content, 4000)}"
+            return f"[user] {content}"
+
+        def render(levels: list[int]) -> tuple[str, int]:
+            chunks = []
+            omitted = 0
+            for i, group in enumerate(groups):
+                rendered = [render_msg(m, levels[i]) for m in group]
+                rendered = [x for x in rendered if x]
+                if not rendered:
+                    omitted += 1
+                    continue
+                chunks.append("\n".join(rendered))
+            note = f"[{omitted} older exchange{'s' if omitted != 1 else ''} omitted]\n\n" if omitted else ""
+            return note + "\n\n".join(chunks), omitted
+
+        header = "Below is a conversation transcript. Summarize it per the instructions.\n"
+        levels = [0] * len(groups)
+        text, _ = render(levels)
+        budget = budget_chars or 10 ** 9
+        if len(header) + len(text) > budget:
+            newest = len(groups) - 1
+            for level in (1, 2, 3, 4):
+                for i in range(len(groups)):
+                    if len(header) + len(text) <= budget:
+                        break
+                    if level == 4 and i == newest:
+                        continue                 # the newest exchange is shortened, never omitted
+                    if levels[i] >= level:
+                        continue
+                    old = render_msg(groups[i][0], levels[i]) if len(groups[i]) == 1 else ""
+                    # recompute the whole text for simplicity; group counts are small
+                    levels[i] = level
+                    text, _ = render(levels)
+                    _ = old
+            # still too large (one enormous newest exchange): clip the final text around the middle
+            if len(header) + len(text) > budget:
+                keep = max(400, budget - len(header) - 200)
+                marker = "\n… (transcript clipped to fit the summarizer's window) …\n"
+                first = min(600, keep // 4)
+                text = text[:first] + marker + text[-(keep - first):]
+        return header + text
 
     # ---------------------------------------------------------------- persistence
 
@@ -2693,6 +3418,10 @@ class Session:
                 "model": (getattr(self, "_escalated_from", None) or self.model_config).name,
                 "messages": self.messages[-400:],
             }
+            if self.__dict__.get("_context_manifest"):
+                payload["context_manifest"] = self._context_manifest[-500:]
+            if self.__dict__.get("_context_snapshot_id"):
+                payload["context_snapshot"] = self._context_snapshot_id
             if getattr(self, "auto_override", None):       # set for this chat only: resuming it keeps the mode
                 payload["auto_mode"] = self.auto_override
             if self.timers:

@@ -2,6 +2,7 @@
 custom_tools loader discoves/refreshes them per turn (add/replace/delete) and
 never lets them shadow native tools."""
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -104,6 +105,25 @@ def test_refresh_replaces_adds_and_deletes(tmp_path):
     (tools_dir / "one.py").unlink()
     assert ct.refresh(fake) is True
     assert [t.name for t in fake.tools] == ["bash"]
+
+
+def test_fingerprint_hashes_tool_files(tmp_path):
+    """boot calls fingerprint() to mark the made-tool layer as synced; it must
+    hash the file contents (regression: `hashlib` was used without importing it,
+    so every session boot crashed on NameError once any custom tool existed)."""
+    tools_dir = tmp_path / ".hexiel/tools"
+    tools_dir.mkdir(parents=True)
+    (tools_dir / "one.py").write_text("def run(args, ctx):\n    return 'v1'\n")
+    first = ct.fingerprint(str(tmp_path))
+    assert len(first) == 1
+    path, size, digest = first[0]
+    assert path.endswith("one.py")
+    assert size == len((tools_dir / "one.py").read_bytes())
+    assert digest == hashlib.sha256((tools_dir / "one.py").read_bytes()).hexdigest()
+
+    # a same-length edit changes the hash (this is why it's a content probe)
+    (tools_dir / "one.py").write_text("def run(args, ctx):\n    return 'v2'\n")
+    assert ct.fingerprint(str(tmp_path)) != first
 
 
 def test_made_tools_never_shadow_natives(tmp_path):

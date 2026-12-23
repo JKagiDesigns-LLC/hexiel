@@ -336,6 +336,8 @@ def _complete_once(
         model=mc.model,
         max_output_tokens=max_tokens,
         extra_body=mc.extra_body,
+        keep_alive=mc.keep_alive,
+        num_ctx=mc.num_ctx,
         timeout=min(session.settings.request_timeout, budget)
         if budget
         else session.settings.request_timeout,
@@ -1043,7 +1045,7 @@ def _attempt_task(
                     session,
                     f"⬆ task {task.id} is stuck on {wmc.name} — handing it to {pmc.name}",
                 )
-                helper.model_config = pmc
+                helper.set_model_config(pmc)
                 session.set_active_model(pmc, f"{where}, escalated")
             else:
                 task.report = f"failed: {str(failure)[:300]}"

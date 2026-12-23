@@ -19,6 +19,7 @@ ones that only look things up, `always_ok` is always forced False.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import re
 import sys
@@ -41,16 +42,24 @@ def dirs(cwd: str) -> list[Path]:
 
 
 def fingerprint(cwd: str) -> tuple:
-    """[(path, mtime_ns)] of every loader-visible tool file — a cheap change
-    probe where an unchanged directory costs two stat calls."""
+    """[(path, size, hash)] of every loader-visible tool file — a change probe
+    the caller compares against the previous turn's.
+
+    The content hash, not the mtime, is what decides. A file rewritten within
+    one filesystem timestamp tick — which is common on the coarser-timestamp
+    filesystems inside containers — kept its old mtime, so an mtime-only probe
+    missed the edit and the made-tool layer served the previous version until
+    the process restarted. Size alone is not enough either: an edit that swaps
+    one same-length token for another leaves it unchanged."""
     steps = []
     for root in dirs(cwd):
         if root.is_dir():
             for path in sorted(root.glob("*.py")):
                 try:
-                    steps.append((str(path), path.stat().st_mtime_ns))
+                    data = path.read_bytes()
                 except OSError:
-                    pass
+                    continue
+                steps.append((str(path), len(data), hashlib.sha256(data).hexdigest()))
     return tuple(steps)
 
 

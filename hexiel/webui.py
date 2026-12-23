@@ -97,7 +97,8 @@ def media_items(paths) -> list[dict]:
 
 def status_state(session: Session) -> dict:
     tokens_now = session.tokens_now()
-    window = session.model_config.context_window
+    window = session.effective_window()
+    measured, estimated = session.usage_split()
     return {
         "model": session.model_config.name,
         "model_id": getattr(session, "active_model", "") or session.model_config.model,
@@ -105,6 +106,8 @@ def status_state(session: Session) -> dict:
             "tokens": tokens_now,
             "window": window,
             "pct": min(100, 100 * tokens_now // max(window, 1)),
+            "measured": measured,
+            "estimated": estimated,
             "compact_at_pct": int(
                 100
                 * session.model_config.compact_share(session.settings.compact_threshold)
@@ -1768,7 +1771,7 @@ def make_app(session: Session, driver=None) -> web.Application:
         name, fields = model_catalog.profile_for(found)
         try:
             if fields and scope == "session":
-                session.model_config = ModelConfig(name=name, **fields)
+                session.set_model_config(ModelConfig(name=name, **fields))
                 msg = f"Model → {found.model} (this session only)"
             else:
                 if fields:

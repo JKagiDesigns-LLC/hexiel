@@ -1165,7 +1165,7 @@ class StatusLine(Static):
         try:
             session = self._live_session()
             tokens_now = session.tokens_now()
-            window = session.model_config.context_window
+            window = session.effective_window()
             pct = 100 * tokens_now // max(window, 1)
             if getattr(session, "plan_mode", False):
                 mode = f"[b {YELLOW}]PLAN MODE[/] [{MUTED}]shift+tab: build[/]"
@@ -1379,7 +1379,7 @@ class Sidebar(Vertical):
         branch = _git_branch(cwd)
         model = session.active_model or session.model_config.model
         provider = session.model_config.provider
-        window = session.model_config.context_window
+        window = session.effective_window()
         tokens_now = session.tokens_now()
         pct = 100 * tokens_now // max(window, 1)
         compact_at = int(
@@ -2001,10 +2001,17 @@ class ActivityLine(Static):
         if self.display:
             self._set("reading", f"Reading ~{tokens // 1000}k tokens of context")
 
-    def countdown(self, seconds: float) -> None:
-        """Rate limited: show the time until auto-resume instead of a verb."""
+    def countdown(
+        self,
+        seconds: float,
+        label: str = "Rate limited",
+        action: str = "resuming",
+        icon: str = "⏸",
+    ) -> None:
+        """Waiting to retry (a rate limit or an unreachable server): show the countdown instead of a verb."""
         self._deadline = time.time() + seconds
-        self._set("limited", "Rate limited")
+        self._countdown = (icon, label, action)
+        self._set("limited", label)
 
     def _set(self, phase: str, verb: str) -> None:
         self._phase, self._verb, self._verb_since = phase, verb, time.time()
@@ -2021,8 +2028,11 @@ class ActivityLine(Static):
             h, rem = divmod(left, 3600)
             clock = f"{h}h{rem // 60:02d}m" if h else f"{rem // 60}m{rem % 60:02d}s"
             at = time.strftime("%H:%M", time.localtime(getattr(self, "_deadline", now)))
+            icon, label, action = getattr(
+                self, "_countdown", ("⏸", "Rate limited", "resuming")
+            )
             self.update(
-                f"[{YELLOW}]⏸[/] [{TEXT}]Rate limited[/]  [{MUTED}]resuming in {clock} "
+                f"[{YELLOW}]{icon}[/] [{TEXT}]{label}[/]  [{MUTED}]{action} in {clock} "
                 f"(at {at}) ·[/] [b]ctrl+c[/b] [{MUTED}]to stop[/]"
             )
             return
@@ -2993,15 +3003,20 @@ class HexielTUI(App):
         else:
             # on-the-fly profile: inherit the current openai-compatible endpoint
             base = self.session.model_config
-            self.session.model_config = ModelConfig(
+            from . import model_catalog
+            local = model_catalog.looks_local(base.base_url)
+            default_ctx = model_catalog.default_context_window(base.base_url)
+            ctx = min(base.context_window, default_ctx) if local else base.context_window
+            self.session.set_model_config(ModelConfig(
                 name=arg,
                 provider="openai",
                 base_url=base.base_url,
                 model=arg,
-                context_window=base.context_window,
-                max_output_tokens=base.max_output_tokens,
+                context_window=ctx,
+                num_ctx=default_ctx if local else 0,
+                max_output_tokens=min(base.max_output_tokens, max(1024, ctx // 4)),
                 compact_threshold=base.compact_threshold,
-            )
+            ))
             self.add_note(
                 f"profile '{arg}' created on the fly ({arg} @ {base.base_url})"
             )
@@ -3496,7 +3511,7 @@ class HexielTUI(App):
                 f"— history is shorter; `/context` to re-check"
             )
         b = self.session.context_breakdown()
-        window = max(mc.context_window, 1)
+        window = max(self.session.effective_window(), 1)
         used = self.session.tokens_now()
         rows = [("system prompt", b["system"]), ("tool definitions", b["tools"])]
         rows += [
@@ -3507,6 +3522,9 @@ class HexielTUI(App):
             f"context: ~{used:,} of {window:,} tokens ({used * 100 // window}% of the window; "
             f"auto-compact at {share:.0%})"
         ]
+        measured, estimated = self.session.usage_split()
+        if measured:
+            lines.append(f"  measured {measured:,} + estimated {estimated:,} since the last response")
         for label, n in rows:
             if n:
                 lines.append(f"  {label.ljust(28)} ~{n:,}")
@@ -3536,7 +3554,7 @@ class HexielTUI(App):
                             settings_edit.apply(self.session, "profile", name, scope)
                         )
                     else:
-                        self.session.model_config = ModelConfig(name=name, **fields)
+                        self.session.set_model_config(ModelConfig(name=name, **fields))
                         self.add_note(f"Model → {found.model} (this session only)")
                 else:
                     self.add_note(
@@ -3747,7 +3765,9 @@ class HexielTUI(App):
             )
             which = f"attempt {attempt}: " if attempt else ""
             when = f" (at {deadline})" if deadline else ""
-            self.activity.countdown(seconds)
+            self.activity.countdown(
+                seconds, "Model server not responding", "retrying", "⚠"
+            )
             self.add_note(
                 f"⚠ model server not responding — {which}retrying in {int(seconds)}s{when}. "
                 f"({reason[:120].replace('[', chr(92) + '[')})"

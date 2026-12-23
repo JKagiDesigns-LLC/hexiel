@@ -155,6 +155,20 @@ def build_session(cwd: str, model_name: str | None, resumed: dict | None = None,
     from . import marketplace
     if marketplace.sources():
         session.tools.append(marketplace.tool_def())          # browse the catalogues the user added
+    from . import dcompact
+    session.tools.append(ToolDef(
+        "context_recall",
+        "Retrieve exact text from earlier context that was deterministically compacted out of the prompt. "
+        "Call with id='…' to fetch one archived item exactly, or query='…' to search archived items by keywords.",
+        {"type": "object", "properties": {
+            "id": {"type": "string", "description": "archived item id from the deterministic-compaction manifest"},
+            "query": {"type": "string", "description": "keywords to search archived context"},
+            "limit": {"type": "integer", "description": "how many matches to return (default 5)"},
+            "max_chars": {"type": "integer", "description": "characters per returned item (default 4000)"},
+        }},
+        readonly=True, run=lambda args, ctx: dcompact.recall(
+            session, query=str(args.get("query") or ""), blob_id=str(args.get("id") or ""),
+            limit=int(args.get("limit") or 5), max_chars=int(args.get("max_chars") or 4000))))
     session.bind_tool_ctx(tool_ctx)
     # gitlab propose steps share the standard approval gate; "no" declines the step
     tool_ctx.on_step = (lambda kind, desc: session.on_approve(f"gitlab:{kind}",
@@ -162,6 +176,9 @@ def build_session(cwd: str, model_name: str | None, resumed: dict | None = None,
     if resumed:
         session.id = resumed["id"]
         session.messages = resumed.get("messages", [])
+        session._context_manifest = resumed.get("context_manifest", [])
+        if resumed.get("context_snapshot"):
+            session._context_snapshot_id = resumed["context_snapshot"]
         # A resumed chat is sent to the model whole: real values (a secret it once read) come back
         # so it can keep using them. The views mask them on display, and share masks the export.
         session.timers = [t for t in resumed.get("timers", []) if isinstance(t, dict) and "ends" in t]

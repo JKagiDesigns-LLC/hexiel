@@ -276,16 +276,40 @@ def ollama_runtime_checks(model_cfg) -> list[tuple[bool, str, str, str]]:
     except (httpx.HTTPError, ValueError):
         return []
     entry = next((m for m in loaded if m.get("name") == model_cfg.model or m.get("model") == model_cfg.model), None)
+    effective = min(int(getattr(model_cfg, "context_window", 0) or 0),
+                    int(getattr(model_cfg, "num_ctx", 0) or 0) or 10 ** 12,
+                    int(getattr(model_cfg, "input_window", 0) or 0) or 10 ** 12)
     if entry is None:
-        return [(True, "model loaded on server", f"{model_cfg.model} not loaded yet — first request loads it "
-                 "(slow once); set OLLAMA_KEEP_ALIVE=-1 on the server to keep it loaded", "")]
+        # ask the server what this model's own context length is even while unloaded
+        detail = f"{model_cfg.model} not loaded yet — first request loads it (slow once); set OLLAMA_KEEP_ALIVE=-1 on the server to keep it loaded"
+        fix = ""
+        try:
+            show = httpx.post(f"{native}/api/show", json={"model": model_cfg.model}, timeout=5).json()
+            info = show.get("model_info") or {}
+            arch = info.get("general.architecture")
+            model_ctx = info.get(f"{arch}.context_length") if arch else None
+            model_ctx = model_ctx or next((v for k, v in info.items() if str(k).endswith(".context_length")), 0)
+            if model_ctx:
+                detail += f"; model context {int(model_ctx):,} tokens"
+                if effective > int(model_ctx):
+                    fix = f"profile window {effective:,} is larger than the model's {int(model_ctx):,} tokens"
+        except Exception:  # noqa: BLE001 - diagnostics only
+            pass
+        return [(not bool(fix), "model loaded on server", detail, fix)]
     checks = []
     ctx = entry.get("context_length") or 0
     if ctx:
-        ok = model_cfg.context_window <= ctx
-        checks.append((ok, "context window vs server", f"profile {model_cfg.context_window:,} / server {ctx:,} tokens",
+        ok = effective <= ctx
+        detail = f"profile {effective:,} / server {ctx:,} tokens"
+        if int(getattr(model_cfg, "num_ctx", 0) or 0):
+            detail += f" (num_ctx {model_cfg.num_ctx:,})"
+        checks.append((ok, "context window vs server", detail,
                        "" if ok else f"set context_window = {ctx} for this profile (or raise "
                        f"OLLAMA_CONTEXT_LENGTH on the server) — otherwise long chats get silently truncated"))
+    max_out = int(getattr(model_cfg, "max_output_tokens", 0) or 0)
+    if ctx and max_out >= ctx:
+        checks.append((False, "output reserve", f"max_output_tokens {max_out:,} >= server {ctx:,}",
+                       "lower max_output_tokens so the prompt and reply fit the window"))
     size, vram = entry.get("size") or 0, entry.get("size_vram") or 0
     if size:
         gpu = 100 * vram // size

@@ -197,6 +197,7 @@ class ModelConfig:
     base_url: str = ""
     api_key_env: str = ""
     context_window: int = 200_000
+    input_window: int = 0             # optional input-only cap (separate from the total context window); 0 = context_window
     max_output_tokens: int = 16_384
     extra_body: dict = field(default_factory=dict)
     echo_reasoning: bool = False     # send reasoning back as reasoning_content (DeepSeek, Together, Kimi)
@@ -230,6 +231,9 @@ class Settings:
     auto_approve: bool = False        # run edits and commands without asking (see guard_commits)
     guard_commits: bool = False       # with auto_approve: still ask before anything that commits/pushes (git, svn)
     compact_threshold: float = 0.82
+    compact_buffer: str = ""          # optional room kept free before compaction: "20%" or tokens; "" = use compact_threshold
+    compaction_engine: str = "auto"   # "auto" = deterministic Python first then AI summary if still needed; "python" = never call a model; "ai" = summary only
+    background_compaction: bool = True  # precompute a summary in the background near the threshold so compaction does not wait
     compact_profile: str = ""         # model that writes compaction summaries ("" = the current model); a fast cloud model avoids long waits
     request_timeout: int = 900
     search_backend: str = "duckduckgo"
@@ -397,6 +401,10 @@ def _settings_from(settings_raw: dict) -> "Settings":
         guard_commits=mode == "except-commits",
         redact_secrets="off" if str(settings_raw.get("redact_secrets", "full")).strip().lower() == "off" else "full",  # pragma: allowlist secret
         compact_threshold=float(settings_raw.get("compact_threshold", 0.82)),
+        compact_buffer=str(settings_raw.get("compact_buffer", "") or "").strip(),
+        compaction_engine=(str(settings_raw.get("compaction_engine", "auto")).lower()
+                           if str(settings_raw.get("compaction_engine", "auto")).lower() in ("auto", "python", "ai") else "auto"),
+        background_compaction=bool(settings_raw.get("background_compaction", True)),
         compact_profile=str(settings_raw.get("compact_profile", "")),
         cloud_fallback_profile=str(settings_raw.get("cloud_fallback_profile", "")),
         digest_min_chars=max(500, int(settings_raw.get("digest_min_chars", 3000))),

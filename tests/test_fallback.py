@@ -103,6 +103,15 @@ def test_switch_falls_back_to_fallback_profile(env):
     assert s.model_config.name == "glm-flash"
 
 
+def test_switch_skips_a_fallback_on_a_known_dead_account(env, monkeypatch):
+    s, events = env
+    from hexiel import availability
+    monkeypatch.setattr(availability, "unusable", lambda mc: {"until": 0, "kind": "key"} if mc.name in ("anthropic-sonnet",) else None)
+    assert s._switch_to_fallback("401") is True
+    assert s.model_config.name == "glm-flash"       # skipped sonnet, landed on next usable link
+    assert any(e[0] == "note" and "fallback anthropic-sonnet is skipped" in str(e[1]) for e in events)
+
+
 def test_switch_without_any_fallback(env):
     s, _ = env
     s.model_config = ModelConfig(name="lone", provider="openai", base_url="http://127.0.0.1:1/v1", model="m")

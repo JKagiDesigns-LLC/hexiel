@@ -845,14 +845,11 @@ class Session:
             if overrides:
                 import dataclasses
                 mc = dataclasses.replace(mc, **overrides)
-            changed = (mc.context_window != self.model_config.context_window
-                       or mc.num_ctx != self.model_config.num_ctx
-                       or mc.max_output_tokens != self.model_config.max_output_tokens
-                       or self._model_key(mc) != self._model_key(self.model_config))
-            if changed:
+            if mc != self.model_config:
                 self.set_model_config(mc)
                 self.on_event("note", f"↻ reloaded profile {name} from config "
-                                      f"(context window {self.effective_window():,})")
+                                      f"(context window {self.effective_window():,}, "
+                                      f"fallbacks: {', '.join(mc.fallbacks) or 'none'})")
             # refresh [settings] changed by another window, keeping session-only overrides
             import dataclasses as _dc
             overrides = getattr(self, "_settings_overrides", {})
@@ -1812,12 +1809,18 @@ class Session:
             [self.settings.fallback_profile] if self.settings.fallback_profile else [])
         tried = self.__dict__.setdefault("_fallback_tried", {self.model_config.name})
         tried.add(self.model_config.name)
+        from . import availability
         for name in chain:
             if name in tried or cooling_down(name):   # a usage limit was just hit: skip until it resets
                 continue
             try:
                 fallback = load_config().model(name)
             except (KeyError, SystemExit):
+                continue
+            hit = availability.unusable(fallback)
+            if hit is not None:                       # same dead account (e.g. kimi after glm-flash): skip without a request
+                tried.add(name)
+                self.on_event("note", f"↪ fallback {name} is skipped ({availability.describe(hit, availability.key_for(fallback))})")
                 continue
             try:
                 provider = llm.make_provider(fallback, self.settings)

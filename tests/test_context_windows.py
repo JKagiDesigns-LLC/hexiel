@@ -262,6 +262,32 @@ context_window = 200000
     assert s.model_config.name == "local" and s.model_config.context_window == 32768
 
 
+def test_live_reload_updates_fallback_chain_even_when_window_is_unchanged(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('''default = "local"
+
+[models.local]
+provider = "openai"
+base_url = "http://192.168.3.10:30068/v1"
+model = "qwen"
+context_window = 16384
+
+[models.backup]
+provider = "openai"
+model = "backup"
+''')
+    monkeypatch.setattr(config_mod, "CONFIG_FILE", cfg)
+    loaded = config_mod.load_config()
+    s = Session(loaded.model(), loaded.settings, str(tmp_path), [], "sys")
+    events = []
+    s.on_event = lambda e, *p, **k: events.append((e, *p))
+    cfg.write_text(cfg.read_text().replace("context_window = 16384", "context_window = 16384\nfallbacks = [\"backup\"]"))
+    os.utime(cfg, ns=(cfg.stat().st_atime_ns, cfg.stat().st_mtime_ns + 1_000_000))
+    s._reload_config_if_changed()
+    assert s.model_config.fallbacks == ("backup",)
+    assert any(e[0] == "note" and "fallbacks: backup" in str(e[1]) for e in events)
+
+
 def test_another_windows_profile_edit_is_picked_up_at_turn_boundary(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"
     cfg.write_text('''default = "local"

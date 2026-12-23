@@ -2,6 +2,8 @@
 
 import dataclasses
 import os
+import sys
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -317,13 +319,58 @@ class Config:
         return self.models[key]
 
 
-def load_config(model_override: str | None = None) -> Config:
-    if not CONFIG_FILE.exists():
+def _log_starter_creation() -> None:
+    """Diagnostic trail: if a starter config ever appears over a missing file, record which process did it."""
+    try:
+        log = home_data_dir() / "config-creations.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        parent = ""
         try:
-            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG_FILE.write_text(DEFAULT_CONFIG)
+            parent = Path(f"/proc/{os.getppid()}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")[:300]
         except OSError:
             pass
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} ppid={os.getppid()} "
+                     f"argv={' '.join(sys.argv)[:300]!r} cwd={os.getcwd()!r} parent={parent!r}\n")
+    except OSError:
+        pass
+
+
+def _create_starter_config() -> None:
+    """Write the starter config ONLY when no config exists — never replace an existing file.
+    Uses an atomic hard-link (or O_EXCL fallback) so two processes starting at once cannot clobber
+    one another either."""
+    tmp = CONFIG_FILE.with_name(f".{CONFIG_FILE.name}.{os.getpid()}.tmp")
+    try:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(DEFAULT_CONFIG, encoding="utf-8")
+        try:
+            os.link(tmp, CONFIG_FILE)
+            _log_starter_creation()
+            return
+        except FileExistsError:
+            return
+        except OSError:
+            pass                                  # filesystem without hard links: exclusive create below
+        try:
+            fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(DEFAULT_CONFIG)
+        _log_starter_creation()
+    except OSError:
+        pass
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def load_config(model_override: str | None = None) -> Config:
+    if not CONFIG_FILE.exists():
+        _create_starter_config()
 
     raw: dict = {}
     if CONFIG_FILE.exists():

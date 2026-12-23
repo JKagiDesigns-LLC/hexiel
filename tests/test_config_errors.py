@@ -1,5 +1,6 @@
 """Hand-edited config.toml mistakes give a readable message, not a Python traceback."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -44,3 +45,40 @@ def test_valid_config_still_loads_and_delegate_settings_are_normalised(tmp_path,
     assert cfg.default_model == "x" and cfg.settings.auto_delegate == "ask" and cfg.settings.delegate_retries == 0
     odd = load(tmp_path, monkeypatch, GOOD + '[settings]\nauto_delegate = "sometimes"\n')
     assert odd.settings.auto_delegate == "off"                              # unknown value = the safe default
+
+
+def test_load_config_never_replaces_an_existing_file(tmp_path, monkeypatch):
+    """The starter config is created only when the file is absent; an existing file is never overwritten."""
+    from hexiel import config as config_mod
+    path = tmp_path / "config.toml"
+    original = 'default = "mine"\n[models.mine]\nprovider = "openai"\nmodel = "m"\n'
+    path.write_text(original)
+    monkeypatch.setattr(config_mod, "CONFIG_FILE", path)
+    cfg = config_mod.load_config()
+    assert cfg.default_model == "mine"
+    assert path.read_text() == original
+
+
+def test_starter_config_is_created_when_missing_and_logged(tmp_path, monkeypatch):
+    from hexiel import config as config_mod
+    path = tmp_path / "new" / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_FILE", path)
+    cfg = config_mod.load_config()
+    assert path.exists() and cfg.models
+    assert path.read_text() == config_mod.DEFAULT_CONFIG
+    log = config_mod.home_data_dir() / "config-creations.log"
+    assert log.exists() and "pid=" in log.read_text()
+
+
+def test_starter_creation_does_not_clobber_a_concurrent_winner(tmp_path, monkeypatch):
+    from hexiel import config as config_mod
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_FILE", path)
+    real_link = os.link
+
+    def racing_link(src, dst):
+        Path(dst).write_text('default = "w"\n[models.w]\nprovider = "openai"\nmodel = "w"\n')
+        return real_link(src, dst)                # raises FileExistsError: the winner stays
+    monkeypatch.setattr(os, "link", racing_link)
+    assert config_mod.load_config().default_model == "w"
+    assert "default = \"w\"" in path.read_text()
